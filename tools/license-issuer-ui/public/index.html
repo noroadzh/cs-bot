@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>私有化授权签发</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a222c;
+      --text: #e7ecf1;
+      --muted: #9aa7b5;
+      --accent: #3d8bfd;
+      --danger: #e35d6a;
+      --ok: #3dd68c;
+      --border: #2a3542;
+      --font: "IBM Plex Sans", "Segoe UI", sans-serif;
+      --mono: "IBM Plex Mono", ui-monospace, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      color: var(--text);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, #1c3a5f 0%, transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, #243028 0%, transparent 50%),
+        var(--bg);
+    }
+    main {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 3rem 1.25rem 4rem;
+    }
+    h1 {
+      font-size: 1.75rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      margin: 0 0 0.35rem;
+    }
+    .lead {
+      color: var(--muted);
+      margin: 0 0 1.75rem;
+      line-height: 1.5;
+    }
+    form {
+      background: color-mix(in srgb, var(--panel) 92%, black);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem 1.25rem 1.5rem;
+      display: grid;
+      gap: 1rem;
+    }
+    label {
+      display: grid;
+      gap: 0.35rem;
+      font-size: 0.9rem;
+    }
+    label span { color: var(--muted); }
+    input {
+      font: inherit;
+      font-family: var(--mono);
+      font-size: 0.92rem;
+      padding: 0.65rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #121820;
+      color: var(--text);
+    }
+    input:focus {
+      outline: 2px solid color-mix(in srgb, var(--accent) 70%, white);
+      outline-offset: 1px;
+    }
+    button {
+      margin-top: 0.25rem;
+      font: inherit;
+      font-weight: 600;
+      padding: 0.75rem 1rem;
+      border: 0;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: wait; }
+    .hint { font-size: 0.8rem; color: var(--muted); margin: 0; }
+    #status {
+      min-height: 1.25rem;
+      font-size: 0.9rem;
+      margin-top: 1rem;
+    }
+    #status.err { color: var(--danger); }
+    #status.ok { color: var(--ok); }
+    #summary {
+      margin-top: 1rem;
+      padding: 0.85rem 1rem;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      display: none;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>私有化授权签发</h1>
+    <p class="lead">仅在签发机本机使用。私钥从环境变量路径读取，不会出现在本页。生成后把 <code>license.lic</code> 交给现场放置。</p>
+    <form id="form">
+      <label>
+        机器指纹 fingerprint（64 位十六进制）
+        <input id="fingerprint" name="fingerprint" required pattern="[0-9a-fA-F]{64}" maxlength="64" autocomplete="off" placeholder="a1b2…（64 hex）" />
+      </label>
+      <label>
+        到期日 expires
+        <input id="expires" name="expires" type="date" required />
+      </label>
+      <label>
+        最大群数 maxChats
+        <input id="maxChats" name="maxChats" type="number" min="1" step="1" value="15" required />
+      </label>
+      <label>
+        许可证 ID（可选）
+        <input id="licenseId" name="licenseId" placeholder="CSBOT-客户简称" autocomplete="off" />
+        <span>默认 CSBOT</span>
+      </label>
+      <button type="submit" id="submit">签发并下载 license.lic</button>
+      <p class="hint">请求走本机 Basic Auth。勿把本服务暴露到公网。</p>
+    </form>
+    <div id="status" role="status"></div>
+    <div id="summary"></div>
+  </main>
+  <script>
+    const form = document.getElementById('form');
+    const statusEl = document.getElementById('status');
+    const summaryEl = document.getElementById('summary');
+    const submitBtn = document.getElementById('submit');
+
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 365);
+    document.getElementById('expires').value = tomorrow.toISOString().slice(0, 10);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      statusEl.className = '';
+      statusEl.textContent = '';
+      summaryEl.style.display = 'none';
+      submitBtn.disabled = true;
+      const fingerprint = document.getElementById('fingerprint').value.trim();
+      const expires = document.getElementById('expires').value;
+      const maxChats = Number(document.getElementById('maxChats').value);
+      const licenseId = document.getElementById('licenseId').value.trim();
+      try {
+        const res = await fetch('/api/issue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fingerprint,
+            expires,
+            maxChats,
+            ...(licenseId ? { licenseId } : {}),
+          }),
+        });
+        if (!res.ok) {
+          let msg = res.statusText;
+          try {
+            const j = await res.json();
+            msg = j.message || j.errCode || msg;
+          } catch { /* ignore */ }
+          throw new Error(msg);
+        }
+        const blob = await res.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'license.lic';
+        a.click();
+        URL.revokeObjectURL(a.href);
+        statusEl.className = 'ok';
+        statusEl.textContent = '已下载 license.lic';
+        summaryEl.style.display = 'block';
+        summaryEl.textContent =
+          '摘要（不含私钥）\n' +
+          'fingerprint: ' + fingerprint.slice(0, 8) + '…\n' +
+          'expires: ' + expires + '\n' +
+          'maxChats: ' + maxChats + '\n' +
+          'licenseId: ' + (licenseId || 'CSBOT');
+      } catch (err) {
+        statusEl.className = 'err';
+        statusEl.textContent = err.message || String(err);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

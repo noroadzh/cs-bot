@@ -360,3 +360,12 @@ The delivery MUST provide a one-shot bootstrap path (`scripts/bootstrap-admin-us
 
 - **WHEN** an enabled admin already exists and the operator runs bootstrap without the documented force flag
 - **THEN** the script exits non-zero without changing passwords and names that an admin already exists
+
+### Requirement: Privatization license operations guide
+
+The delivery documentation MUST include a privatization license operations guide that covers: collecting the machine fingerprint on the customer host with the adapter image, issuing `license.lic` on the issuer machine (CLI or Issuer UI), placing the file at `license/license.lic` with mode 600, reloading via `POST /admin/license/reload`, renewal and machine-move, and explicit prohibitions on openssl self-signed TLS for WeCom callbacks and on enabling `USE_MOCK_LICENSE` in production.
+
+#### Scenario: Guide covers end-to-end private license flow
+
+- **WHEN** an operator follows the privatization license operations guide
+- **THEN** the steps name fingerprint collection, issuer-side signing, file placement path, reload endpoint, and the two production prohibitions above

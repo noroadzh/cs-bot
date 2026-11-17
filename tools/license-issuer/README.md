@@ -1,10 +1,14 @@
 # 授权文件生成操作步骤
 
-签发工具只在签发机上使用，不进入客户部署包，运行时镜像里也没有 `tools/`。没有「传入指纹、返回 `license.lic`」的 HTTP 接口。证书格式是 `base64(payload JSON).base64(Ed25519 signature)`，与 `packages/license-native` 的 `verify` 一致。
+签发工具只在签发机上使用，不进入客户部署包，运行时镜像里也没有 `tools/`。证书格式是 `base64(payload JSON).base64(Ed25519 signature)`，与 `packages/license-native` 的 `verify` 一致。
+
+**完整步骤（客户采指纹 → 签发 → 放置 → reload）**：见 [`docs/03-交付实施/授权操作手册-私有化.md`](../../docs/03-交付实施/授权操作手册-私有化.md)。
+
+**可视化签发（本机 Web）**：见 [`tools/license-issuer-ui/README.md`](../license-issuer-ui/README.md)。默认 `http://127.0.0.1:8787`，Basic Auth，私钥仍从 `ISSUER_KEY_PATH` 读取。
 
 ```mermaid
 flowchart TD
-  host[客户 Linux 采集 fingerprint] --> desk[签发机执行 license-issuer.mjs]
+  host[客户 Linux 采集 fingerprint] --> desk[签发机 CLI 或 Issuer UI]
   desk --> file[license.lic 权限 600]
   file --> place[放到 license/license.lic]
   place --> reload[POST /admin/license/reload]
@@ -15,7 +19,7 @@ flowchart TD
 - 现场只拿部署包。收集 64 位十六进制 `fingerprint`、客户名、到期日、最大群数，并把签好的证书文件放回客户机。
 - 签发机单独保管私钥，不给现场人员登录。私钥是本目录的 `issuer-private.pem`，权限 600。生产签发不得使用 `packages/license-native/test_keys/` 里的开发 PEM。
 
-## 私有化首次签发
+## 私有化首次签发（CLI）
 
 生产镜像的 `NODE_ENV=production`。证书无效时适配层会退出，此时 `GET /admin/license` 还不存在。申请码必须在客户机器上、用将要运行的适配层镜像采集，并且和正式容器看到同一套 CPU、DMI、网卡和磁盘序列。
 
@@ -47,7 +51,7 @@ node tools/license-issuer/license-issuer.mjs \
 chmod 600 license.lic
 ```
 
-`--expires` 用 `YYYY-MM-DD` 或毫秒时间戳。`--max-chats` 是允许的群数。
+`--expires` 用 `YYYY-MM-DD` 或毫秒时间戳。`--max-chats` 是允许的群数。`--fingerprint` 须为 64 位十六进制。
 
 现场把文件放到 `/opt/cs-bot/license/license.lic` 后再启动。`install.sh` 只检查文件存在，不检查签名。签名不对时适配层起不来。
 
@@ -59,7 +63,7 @@ chmod 600 license.lic
 curl -u admin:<口令> https://<域名>/admin/license
 ```
 
-记下 JSON 里的 `fingerprint`，按上面的签发命令重签。换机则按首次签发重新采集，旧证书不能搬过去。
+记下 JSON 里的 `fingerprint`，按上面的签发命令或 Issuer UI 重签。换机则按首次签发重新采集，旧证书不能搬过去。
 
 替换后热加载：
 

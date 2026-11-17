@@ -63,6 +63,7 @@ describe('package-delivery', () => {
     expect(list).toContain('cs-bot-deploy-9.9.9/SHA256SUMS.txt');
 
     expect(list).not.toMatch(/tools\//);
+    expect(list).not.toContain('license-issuer-ui');
     expect(list).not.toMatch(/\.pem$/m);
     expect(list).not.toContain('docker-compose.saas.yml');
     expect(list).not.toContain('docker-compose.control-plane-expose.yml');
