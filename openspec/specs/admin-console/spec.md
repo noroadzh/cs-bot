@@ -80,6 +80,27 @@ The tenant admin-web MUST provide `/archive` listing archive-linked import jobs 
 - **WHEN** the operator triggers pull on `/archive`
 - **THEN** the UI calls the admin pull endpoint and shows async status without blocking the SPA
 
+### Requirement: Archive operations page shows ingest outcomes and guidance
+
+The tenant admin-web `/archive` page MUST show not only pull enablement and job rows, but also the latest archive ingest outcome, including source, job id or reuse result, message count, latest non-secret error code, and the next recommended operator action.
+
+The page MUST distinguish at least: successful new enqueue, reused existing job, pull disabled, callback/signature failure, and SDK auth failure.
+
+#### Scenario: Archive page shows successful enqueue
+
+- **WHEN** an authenticated operator opens `/archive` after a successful pull or admin ingest
+- **THEN** the page shows the latest success result and links that result to the visible import job list
+
+#### Scenario: Archive page shows reuse outcome
+
+- **WHEN** the latest archive batch reused an existing import job
+- **THEN** the page explains that the batch was deduplicated/reused instead of presenting it as a silent no-op
+
+#### Scenario: Archive page shows actionable failure guidance
+
+- **WHEN** the latest pull or callback failed with a known archive error code
+- **THEN** the page surfaces the code and a next-step hint such as checking SDK credentials, callback signature, or retrying pull
+
 ### Requirement: Self-serve billing console
 
 The platform (or dedicated self-serve) admin-web surface MUST expose `/register`, `/billing`, and `/billing/orders/:id` calling control-plane self-serve APIs. When an order response includes WeChat Native `code_url` or Alipay `qr_code`, the Billing page MUST display that value (as text and/or scannable presentation) so the user can complete payment outside the SPA. The UI MUST keep polling order status until `paid` (or a terminal failure). Mock channel MUST offer an explicit simulate-pay action calling the existing mock pay endpoint; that button behavior MUST remain unchanged when credentials are absent. When self-serve is disabled, the UI MUST surface the API `errCode`.

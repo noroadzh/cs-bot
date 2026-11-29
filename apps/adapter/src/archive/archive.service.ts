@@ -43,11 +43,34 @@ export interface QualityInspectionRow {
   createdAt: string;
 }
 
+export type ArchiveIngestSource = 'pull' | 'callback' | 'admin_ingest';
+export type ArchiveIngestStatus = 'enqueued' | 'reused' | 'failed';
+
+export interface ArchiveIngestOutcome {
+  source: ArchiveIngestSource;
+  status: ArchiveIngestStatus;
+  jobId?: string;
+  count: number;
+  reused: boolean;
+  errCode?: string;
+  sourceHash?: string;
+  updatedAt: string;
+}
+
+export interface ArchiveJobTrace {
+  id: string;
+  count: number;
+  createdAt: string;
+  sourceHash?: string;
+  source: ArchiveIngestSource;
+  status: ArchiveIngestStatus;
+  reused: boolean;
+}
+
 @Injectable()
 export class ArchiveService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new AppLogger('ArchiveService');
-  private readonly jobs: Array<{ id: string; count: number; createdAt: string; sourceHash?: string }> =
-    [];
+  private readonly jobs: ArchiveJobTrace[] = [];
   private readonly memoryInspections: QualityInspectionRow[] = [];
   private readonly seenMsgIds = new Set<string>();
   private readonly pool: Pool;
@@ -57,6 +80,7 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
   private pullInFlight = false;
   private lastPullAt?: string;
   private lastPullError?: string;
+  private latestOutcome?: ArchiveIngestOutcome;
   private pullTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -91,6 +115,7 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
    */
   async enqueue(
     messages: readonly ArchiveMessage[],
+    source: ArchiveIngestSource = 'admin_ingest',
   ): Promise<{ jobId: string; count: number; reused: boolean }> {
     const fresh = messages.filter((m) => m.msgId && !this.seenMsgIds.has(m.msgId));
     for (const m of fresh) this.seenMsgIds.add(m.msgId);
@@ -98,6 +123,20 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
       const hash = sourceHash(messages);
       const hit =
         this.jobs.find((j) => j.sourceHash === hash) ?? this.jobs[this.jobs.length - 1];
+      if (hit) {
+        hit.source = source;
+        hit.status = 'reused';
+        hit.reused = true;
+        hit.createdAt = new Date().toISOString();
+      }
+      await this.recordOutcome({
+        source,
+        status: 'reused',
+        jobId: hit?.id ?? 'reused',
+        count: 0,
+        reused: true,
+        sourceHash: hash,
+      });
       return { jobId: hit?.id ?? 'reused', count: 0, reused: true };
     }
     const use = fresh.length ? fresh : messages;
@@ -122,12 +161,23 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
       count: use.length,
       createdAt: new Date().toISOString(),
       sourceHash: hash,
+      source,
+      status: created.reused ? 'reused' : 'enqueued',
+      reused: !!created.reused,
     });
     this.logger.log({
       detail: 'archive-enqueued',
       jobId,
       count: use.length,
       reused: created.reused,
+    });
+    await this.recordOutcome({
+      source,
+      status: created.reused ? 'reused' : 'enqueued',
+      jobId,
+      count: use.length,
+      reused: !!created.reused,
+      sourceHash: hash,
     });
     return { jobId, count: use.length, reused: created.reused };
   }
@@ -149,7 +199,7 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
         this.lastPullError = undefined;
         return { count: 0, reused: false };
       }
-      const enq = await this.enqueue(batch.messages);
+      const enq = await this.enqueue(batch.messages, 'pull');
       this.pullCursor = batch.nextCursor || this.pullCursor;
       this.lastPullAt = new Date().toISOString();
       this.lastPullError = undefined;
@@ -157,19 +207,28 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       const code = (err as Error & { errCode?: string }).errCode ?? 'ARCHIVE_SDK_AUTH_FAILED';
       this.lastPullError = code;
+      await this.recordOutcome({
+        source: 'pull',
+        status: 'failed',
+        count: 0,
+        reused: false,
+        errCode: code,
+      });
       return { errCode: code };
     } finally {
       this.pullInFlight = false;
     }
   }
 
-  pullState() {
+  async pullState() {
+    const latestOutcome = await this.readLatestOutcome();
     return {
       enabled: this.client.enabled(),
       cursor: this.pullCursor,
       inFlight: this.pullInFlight,
       lastPullAt: this.lastPullAt,
       lastError: this.lastPullError,
+      latestOutcome,
     };
   }
 
@@ -179,9 +238,15 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
     signature?: string,
   ): Promise<{ jobId: string; count: number; reused: boolean } | { errCode: string }> {
     if (!this.client.verifyCallbackSignature(rawBody, signature)) {
-      return Promise.resolve({ errCode: 'ARCHIVE_CALLBACK_SIGNATURE_INVALID' });
+      return this.recordOutcome({
+        source: 'callback',
+        status: 'failed',
+        count: 0,
+        reused: false,
+        errCode: 'ARCHIVE_CALLBACK_SIGNATURE_INVALID',
+      }).then(() => ({ errCode: 'ARCHIVE_CALLBACK_SIGNATURE_INVALID' }));
     }
-    return this.enqueue(messages);
+    return this.enqueue(messages, 'callback');
   }
 
   async runQualityChecks(sample: QualitySample): Promise<{
@@ -271,7 +336,7 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  listJobs() {
+  listJobs(): ArchiveJobTrace[] {
     return this.jobs;
   }
 
@@ -299,6 +364,77 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
       out.push({ rule: 'latency', detail: `p95=${sample.p95LatencyMs}` });
     }
     return out;
+  }
+
+  private async recordOutcome(
+    partial: Omit<ArchiveIngestOutcome, 'updatedAt'>,
+  ): Promise<ArchiveIngestOutcome> {
+    const outcome: ArchiveIngestOutcome = {
+      ...partial,
+      updatedAt: new Date().toISOString(),
+    };
+    this.latestOutcome = outcome;
+    try {
+      await this.pool.query(
+        `INSERT INTO archive_ingest_state
+           (tenant_id, source, status, job_id, message_count, reused, err_code, source_hash, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (tenant_id) DO UPDATE SET
+           source = EXCLUDED.source,
+           status = EXCLUDED.status,
+           job_id = EXCLUDED.job_id,
+           message_count = EXCLUDED.message_count,
+           reused = EXCLUDED.reused,
+           err_code = EXCLUDED.err_code,
+           source_hash = EXCLUDED.source_hash,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          currentTenantId(),
+          outcome.source,
+          outcome.status,
+          outcome.jobId ?? null,
+          outcome.count,
+          outcome.reused,
+          outcome.errCode ?? null,
+          outcome.sourceHash ?? null,
+          outcome.updatedAt,
+        ],
+      );
+    } catch (err) {
+      this.logger.warn({
+        detail: 'archive-outcome-fallback-memory',
+        err: (err as Error).message,
+      });
+    }
+    return outcome;
+  }
+
+  private async readLatestOutcome(): Promise<ArchiveIngestOutcome | undefined> {
+    if (this.latestOutcome) return this.latestOutcome;
+    try {
+      const res = await this.pool.query(
+        `SELECT tenant_id, source, status, job_id, message_count, reused, err_code, source_hash, updated_at
+           FROM archive_ingest_state
+          WHERE tenant_id = $1`,
+        [currentTenantId()],
+      );
+      const row = res.rows[0];
+      if (!row) return undefined;
+      this.latestOutcome = {
+        source: String(row.source) as ArchiveIngestSource,
+        status: String(row.status) as ArchiveIngestStatus,
+        jobId: row.job_id ? String(row.job_id) : undefined,
+        count: Number(row.message_count ?? 0),
+        reused: !!row.reused,
+        errCode: row.err_code ? String(row.err_code) : undefined,
+        sourceHash: row.source_hash ? String(row.source_hash) : undefined,
+        updatedAt:
+          row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at ?? ''),
+      };
+      return this.latestOutcome;
+    } catch {
+      return this.latestOutcome;
+    }
   }
 }
 
