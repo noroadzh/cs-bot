@@ -1,7 +1,7 @@
 -- 自助计费订单（控制面）
 CREATE TABLE IF NOT EXISTS billing_order (
   id UUID PRIMARY KEY,
-  tenant_id TEXT NOT NULL REFERENCES tenant(id),
+  tenant_id UUID NOT NULL REFERENCES tenant(id),
   days INTEGER NOT NULL CHECK (days > 0),
   amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
   channel VARCHAR(16) NOT NULL CHECK (channel IN ('wechat', 'alipay', 'mock')),
