@@ -15,10 +15,17 @@ describe('learning review page', () => {
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/admin/learning/status')) {
-          return new Response(JSON.stringify({ autoLearningEnabled: false }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
+          return new Response(
+            JSON.stringify({
+              autoLearningEnabled: false,
+              autoClusterEnabled: true,
+              lastAutoClusterAt: '2026-11-29T04:10:00.000Z',
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
         }
         if (url.includes('/admin/learning/queue')) {
           return new Response(
@@ -49,5 +56,7 @@ describe('learning review page', () => {
     render(<LearningPage />);
     expect(await screen.findByText('怎么退款')).toBeTruthy();
     expect(screen.getByText('auto-learn')).toBeTruthy();
+    expect(screen.getByText(/定时聚类：开/)).toBeTruthy();
+    expect(screen.getByText(/上次自动聚类/)).toBeTruthy();
   });
 });

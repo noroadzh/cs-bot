@@ -5,6 +5,7 @@ import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { Pool } from 'pg';
 import { ConfigService } from '../config/config.service.js';
 import { KnowledgeService } from '../admin/knowledge.service.js';
+import { MissExportService } from '../miss/miss-export.service.js';
 import { AppLogger } from '../common/logger.js';
 import { currentTenantId } from '../common/tenant-scope.js';
 
@@ -19,15 +20,25 @@ export interface MissCluster {
 const HIGH_RISK_HINT =
   /密码|身份证|银行卡|验证码|转账|私下|加微|微信红包|色情|赌博/i;
 
+/** 轻量归一化：同义词 + 去标点空白，供簇键使用 */
+export function normalizeQuestion(raw: string): string {
+  let s = raw.normalize('NFKC').toLowerCase().trim();
+  s = s.replace(/如何|怎样/g, '怎么');
+  s = s.replace(/[^\p{L}\p{N}\u4e00-\u9fff]+/gu, '');
+  return s;
+}
+
 @Injectable()
 export class LearningService implements OnModuleDestroy {
   private readonly logger = new AppLogger('LearningService');
   private readonly memoryAudit: Array<Record<string, unknown>> = [];
   private lastQueue: MissCluster[] = [];
+  private lastAutoClusterAt: string | null = null;
   private readonly pool: Pool;
 
   constructor(
     private readonly knowledge: KnowledgeService,
+    private readonly missExport: MissExportService,
     @Optional() pool?: Pool,
   ) {
     this.pool =
@@ -43,11 +54,24 @@ export class LearningService implements OnModuleDestroy {
     return Boolean(ConfigService.instance.AUTO_LEARNING_ENABLED);
   }
 
-  /** 简易同义归并：按规范化问题前缀聚类；含敏感词或样本过少 → high */
+  isAutoClusterEnabled(): boolean {
+    return Boolean(ConfigService.instance.LEARNING_AUTO_CLUSTER_ENABLED);
+  }
+
+  getLastAutoClusterAt(): string | null {
+    return this.lastAutoClusterAt;
+  }
+
+  markAutoClusterRan(at = new Date().toISOString()): void {
+    this.lastAutoClusterAt = at;
+  }
+
+  /** 归一化前缀聚类；含敏感词或样本过少 → high；questions 保留原文 */
   cluster(questions: readonly string[]): MissCluster[] {
     const map = new Map<string, string[]>();
     for (const q of questions) {
-      const key = q.trim().toLowerCase().replace(/\s+/g, '').slice(0, 4) || '_empty';
+      const norm = normalizeQuestion(q);
+      const key = norm.slice(0, 4) || '_empty';
       const list = map.get(key) ?? [];
       list.push(q);
       map.set(key, list);
@@ -67,6 +91,21 @@ export class LearningService implements OnModuleDestroy {
   draftAnswer(questions: readonly string[]): string {
     const sample = questions[0]?.trim() || '（空问题）';
     return `【建议草稿】针对「${sample.slice(0, 80)}」请补充标准答复后入库。`;
+  }
+
+  /** 控制器与定时任务共用：拉未命中 → 聚类 → 入队/可选自动入库 */
+  async runClusterFromMisses(
+    days?: number,
+    answers: Record<string, string> = {},
+  ): Promise<{ ingested: number; queued: number; clusters: MissCluster[] }> {
+    const window =
+      days ??
+      (Number(ConfigService.instance.LEARNING_CLUSTER_DAYS) > 0
+        ? Number(ConfigService.instance.LEARNING_CLUSTER_DAYS)
+        : 7);
+    const items = await this.missExport.queryItems(window);
+    const clusters = this.cluster(items.map((i) => i.question));
+    return this.suggestAndMaybeIngest(clusters, answers);
   }
 
   async getQueue(): Promise<MissCluster[]> {
@@ -104,7 +143,6 @@ export class LearningService implements OnModuleDestroy {
         status: 'queued',
       };
 
-      // 高风险：即使 auto 开启也不入库
       if (c.risk === 'high') {
         queued += 1;
         out.push(item);
@@ -134,7 +172,6 @@ export class LearningService implements OnModuleDestroy {
     return { ingested, queued, clusters: out };
   }
 
-  /** 人工审核通过后入库（高风险也允许人工确认） */
   async approve(input: { key: string; answer?: string }): Promise<MissCluster> {
     const found =
       this.lastQueue.find((c) => c.key === input.key) ??

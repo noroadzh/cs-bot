@@ -55,6 +55,9 @@ export const AppConfigSchema = z.preprocess(preprocessEnv, z.object({
 
   IMAGE_CHAT_MODE: z.enum(['question', 'describe']).default('question'),
   AUTO_LEARNING_ENABLED: EnvBool(false),
+  /** 低峰定时聚类入审核队列（不等于零审核入库） */
+  LEARNING_AUTO_CLUSTER_ENABLED: EnvBool(false),
+  LEARNING_CLUSTER_DAYS: EnvInt(7),
 
   // 支付（自助 SaaS；空 = 关闭）
   PAYMENT_WECHAT_MCH_ID: EnvString.optional().default(''),

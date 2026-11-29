@@ -23,6 +23,8 @@ interface AuditRow {
 
 export function LearningPage() {
   const [auto, setAuto] = useState(false);
+  const [autoCluster, setAutoCluster] = useState(false);
+  const [lastAutoClusterAt, setLastAutoClusterAt] = useState<string | null>(null);
   const [queue, setQueue] = useState<Cluster[]>([]);
   const [audit, setAudit] = useState<AuditRow[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -33,11 +35,17 @@ export function LearningPage() {
     setError(null);
     try {
       const [st, q, a] = await Promise.all([
-        api<{ autoLearningEnabled: boolean }>('/admin/learning/status'),
+        api<{
+          autoLearningEnabled: boolean;
+          autoClusterEnabled?: boolean;
+          lastAutoClusterAt?: string | null;
+        }>('/admin/learning/status'),
         api<{ items: Cluster[] }>('/admin/learning/queue'),
         api<{ items: AuditRow[] }>('/admin/learning/audit?limit=50'),
       ]);
       setAuto(st.autoLearningEnabled);
+      setAutoCluster(Boolean(st.autoClusterEnabled));
+      setLastAutoClusterAt(st.lastAutoClusterAt ?? null);
       setQueue(q.items ?? []);
       setAudit(a.items ?? []);
     } catch (err: unknown) {
@@ -88,6 +96,12 @@ export function LearningPage() {
         <Tag color={auto ? 'green' : 'default'}>
           自动学习：{auto ? '开' : '关（默认）'}
         </Tag>
+        <Tag color={autoCluster ? 'green' : 'default'}>
+          定时聚类：{autoCluster ? '开' : '关（默认）'}
+        </Tag>
+        {lastAutoClusterAt ? (
+          <Tag>上次自动聚类：{lastAutoClusterAt}</Tag>
+        ) : null}
         <Button type="primary" loading={busy} onClick={() => void runCluster()}>
           聚类近期未命中
         </Button>

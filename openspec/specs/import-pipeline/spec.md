@@ -297,6 +297,29 @@ The learning review queue MUST persist cluster key, sample questions, suggested 
 - **WHEN** clustering runs while the bot is answering a live group question
 - **THEN** clustering MUST NOT run inside the inbound message pipeline and MUST NOT take the import lock away from a higher-priority live path beyond existing R-8 import deferral
 
+### Requirement: Scheduled miss clustering
+
+The system MUST support a configuration switch that enables a scheduled job to cluster recent miss questions into the durable learning review queue. The job MUST reuse the same clustering and enqueue path as the admin cluster API, MUST run outside the inbound QA pipeline (R-8), and MUST NOT auto-ingest high-risk clusters. When the switch is off, only manual clustering runs.
+
+#### Scenario: Cron enqueues queued clusters
+
+- **WHEN** auto-cluster is enabled and the schedule fires with recent unresolved misses
+- **THEN** low/high-risk clusters are written to the durable queue using the shared cluster path and high-risk items remain queued
+
+#### Scenario: Auto-cluster disabled is a no-op
+
+- **WHEN** the auto-cluster switch is off and the schedule fires
+- **THEN** the job does not mutate the learning queue
+
+### Requirement: Light question normalization before clustering
+
+Before computing a cluster key, the system MUST normalize each question by trimming, lowercasing, removing punctuation/whitespace noise, and applying a small fixed synonym map (for example mapping 如何/怎样 to 怎么). Clustering MUST use the normalized form for the key while preserving original sample questions for operator review.
+
+#### Scenario: Synonym questions share a cluster
+
+- **WHEN** misses include 「如何退款」 and 「怎么退款啊」
+- **THEN** clustering places them in the same cluster key for review
+
 ### Requirement: Session archive realtime ingest
 
 The system MUST accept WeCom session-archive payloads from admin push ingest, scheduled/manual pull, and optional callbacks, normalize messages into the import pipeline schema (wecom-archive JSON), create a real `import_job` via the existing import create path without requiring a manual multipart upload, and support online quality checks with ops alerts per quality-inspection when that capability is enabled. Synchronous full parse on the ingest/pull request MUST NOT be required (R-8).
