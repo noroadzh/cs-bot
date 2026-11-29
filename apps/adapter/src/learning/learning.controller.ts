@@ -30,8 +30,8 @@ export class LearningController {
 
   @Get('queue')
   @ApiOperation({ summary: '待人工审核的学习队列（含建议答案）' })
-  queue() {
-    return { items: this.learning.getQueue() };
+  async queue() {
+    return { items: await this.learning.getQueue() };
   }
 
   @Post('approve')

@@ -38,6 +38,29 @@ The system MUST expose `GET /admin/stats/overview` returning question volume, hi
 - **WHEN** an authenticated operator opens the console dashboard
 - **THEN** the page displays overview metrics sourced from `/admin/stats/overview`
 
+### Requirement: Tenant dashboard shows operations duty items
+
+The tenant `/` dashboard MUST show current operations duty counts: pending learning-queue items and open quality breaches, each with a link to `/learning` or `/quality`. Existing hit-rate statistics MUST remain.
+
+#### Scenario: Dashboard shows pending learning count
+
+- **WHEN** an authenticated operator opens the tenant dashboard and the learning queue has queued clusters
+- **THEN** the page displays the queued count and links to `/learning`
+
+#### Scenario: Dashboard shows open quality breaches
+
+- **WHEN** open quality breaches exist
+- **THEN** the dashboard displays the breach count and links to `/quality`
+
+### Requirement: Learning page uses durable queue
+
+The tenant `/learning` page MUST load `GET /admin/learning/queue` as the source of pending reviews and MUST NOT imply the queue is empty solely because clustering has not been run in this browser session.
+
+#### Scenario: Learning page after reload
+
+- **WHEN** queued clusters exist in durable storage and the operator refreshes `/learning`
+- **THEN** the table still lists those clusters with suggested answers and approve actions
+
 ### Requirement: Knowledge proxy pages
 
 The data plane MUST proxy FastGPT dataset/document APIs under `/admin/knowledge/*` via `FastGPTClient` only (no direct Mongo/pgvector). The tenant console MUST provide upload and collection status UI that calls these routes, and MUST support one-click miss-to-knowledge ingest that uses the same proxy path. Acceptance MUST include a joint test covering list → one-click ingest → collection status refresh.

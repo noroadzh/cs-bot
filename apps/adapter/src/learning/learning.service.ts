@@ -69,8 +69,22 @@ export class LearningService implements OnModuleDestroy {
     return `【建议草稿】针对「${sample.slice(0, 80)}」请补充标准答复后入库。`;
   }
 
-  getQueue(): MissCluster[] {
-    return this.lastQueue.map((c) => ({ ...c }));
+  async getQueue(): Promise<MissCluster[]> {
+    try {
+      const res = await this.pool.query(
+        `SELECT cluster_key AS key, questions, suggested_answer AS "suggestedAnswer", risk, status
+           FROM learning_queue
+          WHERE tenant_id = $1 AND status = 'queued'
+          ORDER BY updated_at DESC`,
+        [currentTenantId()],
+      );
+      if (res.rows.length > 0) {
+        return res.rows.map(mapQueueRow);
+      }
+    } catch (err) {
+      this.logger.warn({ detail: 'learning-queue-read-fail', err: (err as Error).message });
+    }
+    return this.lastQueue.filter((c) => c.status !== 'ingested').map((c) => ({ ...c }));
   }
 
   async suggestAndMaybeIngest(
@@ -115,6 +129,7 @@ export class LearningService implements OnModuleDestroy {
     }
 
     this.lastQueue = out.filter((c) => c.status === 'queued');
+    await this.persistQueue(out);
     this.logger.log({ detail: 'learning-pass', ingested, queued, auto });
     return { ingested, queued, clusters: out };
   }
@@ -134,8 +149,10 @@ export class LearningService implements OnModuleDestroy {
       answer,
       risk: found.risk,
     });
+    const ingested: MissCluster = { ...found, suggestedAnswer: answer, status: 'ingested' };
     this.lastQueue = this.lastQueue.filter((c) => c.key !== input.key);
-    return { ...found, suggestedAnswer: answer, status: 'ingested' };
+    await this.persistQueue([ingested]);
+    return ingested;
   }
 
   async getAudit(limit = 100): Promise<readonly Record<string, unknown>[]> {
@@ -153,6 +170,34 @@ export class LearningService implements OnModuleDestroy {
       this.logger.warn({ detail: 'learning-audit-read-fail', err: (err as Error).message });
     }
     return this.memoryAudit.slice(-limit).reverse();
+  }
+
+  private async persistQueue(items: MissCluster[]): Promise<void> {
+    for (const item of items) {
+      try {
+        await this.pool.query(
+          `INSERT INTO learning_queue
+             (tenant_id, cluster_key, questions, suggested_answer, risk, status, updated_at)
+           VALUES ($1,$2,$3::jsonb,$4,$5,$6,now())
+           ON CONFLICT (tenant_id, cluster_key) DO UPDATE SET
+             questions = EXCLUDED.questions,
+             suggested_answer = EXCLUDED.suggested_answer,
+             risk = EXCLUDED.risk,
+             status = EXCLUDED.status,
+             updated_at = now()`,
+          [
+            currentTenantId(),
+            item.key,
+            JSON.stringify(item.questions),
+            item.suggestedAnswer ?? '',
+            item.risk,
+            item.status ?? 'queued',
+          ],
+        );
+      } catch (err) {
+        this.logger.warn({ detail: 'learning-queue-write-fail', err: (err as Error).message });
+      }
+    }
   }
 
   private async appendAudit(row: {
@@ -185,4 +230,19 @@ export class LearningService implements OnModuleDestroy {
       this.logger.warn({ detail: 'learning-audit-write-fail', err: (err as Error).message });
     }
   }
+}
+
+function mapQueueRow(row: Record<string, unknown>): MissCluster {
+  const questions = Array.isArray(row.questions)
+    ? (row.questions as string[])
+    : typeof row.questions === 'string'
+      ? (JSON.parse(row.questions) as string[])
+      : [];
+  return {
+    key: String(row.key),
+    questions,
+    suggestedAnswer: row.suggestedAnswer == null ? undefined : String(row.suggestedAnswer),
+    risk: row.risk === 'high' ? 'high' : 'low',
+    status: row.status === 'ingested' ? 'ingested' : 'queued',
+  };
 }

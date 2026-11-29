@@ -29,6 +29,7 @@ describe('quality inspection page', () => {
                   createdAt: '2026-11-04T00:00:00.000Z',
                 },
               ],
+              openBreaches: [{ rule: 'latency', detail: 'p95=9000' }],
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
@@ -39,5 +40,6 @@ describe('quality inspection page', () => {
     render(<QualityPage />);
     expect(await screen.findByText('latency(p95=9000)')).toBeTruthy();
     expect(screen.getByText('提交采样')).toBeTruthy();
+    expect(screen.getByText(/未关闭告警：latency/)).toBeTruthy();
   });
 });

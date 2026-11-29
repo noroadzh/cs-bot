@@ -157,6 +157,7 @@ COPY --from=builder /app/apps/adapter/src/admin/024-admin-identity.sql /app/migr
 COPY --from=builder /app/apps/adapter/src/platform/024-admin-identity.sql /app/migrate/031-platform-admin-identity.sql
 COPY --from=builder /app/apps/adapter/src/import/024-archive-ingest-state.sql /app/migrate/032-archive-ingest-state.sql
 COPY --from=builder /app/apps/adapter/src/platform/025-billing-order-status.sql /app/migrate/033-billing-order-status.sql
+COPY --from=builder /app/apps/adapter/src/learning/026-learning-queue.sql /app/migrate/034-learning-queue.sql
 COPY --from=builder /app/apps/adapter/src/platform/008-control-plane.sql /app/migrate/009-control-plane.sql
 COPY --from=builder /app/config /app/config
 COPY --from=builder /app/scripts /app/scripts

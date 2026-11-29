@@ -70,7 +70,7 @@ export class ArchiveController {
         from,
         to,
       })
-      .then((items) => ({ items }));
+      .then((items) => ({ items, openBreaches: this.archive.openBreachesFrom(items) }));
   }
 
   @Get('jobs')

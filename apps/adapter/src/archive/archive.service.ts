@@ -336,6 +336,11 @@ export class ArchiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  openBreachesFrom(items: QualityInspectionRow[]): QualityAlert[] {
+    const latest = items[0];
+    return latest?.alerts?.length ? latest.alerts.map((a) => ({ ...a })) : [];
+  }
+
   listJobs(): ArchiveJobTrace[] {
     return this.jobs;
   }

@@ -118,6 +118,7 @@ services:
       - ../apps/adapter/src/admin/024-admin-identity.sql:/docker-entrypoint-initdb.d/30-admin-identity.sql:ro
       - ../apps/adapter/src/import/024-archive-ingest-state.sql:/docker-entrypoint-initdb.d/31-archive-ingest-state.sql:ro
       - ../apps/adapter/src/platform/025-billing-order-status.sql:/docker-entrypoint-initdb.d/32-billing-order-status.sql:ro
+      - ../apps/adapter/src/learning/026-learning-queue.sql:/docker-entrypoint-initdb.d/33-learning-queue.sql:ro
       - ./init-control-db.sh:/docker-entrypoint-initdb.d/00-control-db.sh:ro
       - ../apps/adapter/src/platform/007-tenant.sql:/control-migrations/01-tenant.sql:ro
       - ../apps/adapter/src/platform/008-control-plane.sql:/control-migrations/02-control-plane.sql:ro

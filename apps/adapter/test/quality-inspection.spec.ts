@@ -63,6 +63,32 @@ describe('quality inspection', () => {
     const list = await svc.listInspections({ limit: 10 });
     expect(list.length).toBeGreaterThanOrEqual(2);
     expect(list[0].alerts).toBeDefined();
+    expect(svc.openBreachesFrom(list).some((a) => a.rule === 'sensitive')).toBe(true);
+  });
+
+  it('最新采样未超阈则清空未关闭告警', async () => {
+    const pool = {
+      query: jest.fn(async () => {
+        throw new Error('no pg');
+      }),
+      end: jest.fn(async () => undefined),
+    };
+    const svc = new ArchiveService({} as any, pool as any, new OpsAlertService({ send: async () => true }));
+    await svc.runQualityChecks({
+      sensitiveHits: 2,
+      refusals: 6,
+      total: 10,
+      p95LatencyMs: 9_000,
+    });
+    expect(svc.openBreachesFrom(await svc.listInspections()).length).toBeGreaterThan(0);
+    await svc.runQualityChecks({
+      sensitiveHits: 0,
+      refusals: 0,
+      total: 10,
+      p95LatencyMs: 100,
+    });
+    const list = await svc.listInspections({ limit: 10 });
+    expect(svc.openBreachesFrom(list)).toEqual([]);
   });
 
   it('未超阈不告警', async () => {

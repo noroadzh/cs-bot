@@ -20,6 +20,7 @@ interface Inspection {
 
 export function QualityPage() {
   const [items, setItems] = useState<Inspection[]>([]);
+  const [openBreaches, setOpenBreaches] = useState<QualityAlert[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -27,8 +28,11 @@ export function QualityPage() {
   const reload = useCallback(async () => {
     setError(null);
     try {
-      const res = await api<{ items: Inspection[] }>('/admin/archive/quality-inspections?limit=50');
+      const res = await api<{ items: Inspection[]; openBreaches?: QualityAlert[] }>(
+        '/admin/archive/quality-inspections?limit=50',
+      );
       setItems(res.items ?? []);
+      setOpenBreaches(res.openBreaches ?? []);
     } catch (err: unknown) {
       setError(err instanceof ApiError ? err.message : '加载失败');
     }
@@ -68,6 +72,13 @@ export function QualityPage() {
       <h2>在线质检</h2>
       {error && <Alert type="error" message={error} showIcon />}
       {msg && <Alert type="success" message={msg} showIcon />}
+      {openBreaches.length > 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={`未关闭告警：${openBreaches.map((a) => a.rule).join(', ')}`}
+        />
+      ) : null}
       <Form
         layout="inline"
         onFinish={onSubmit}

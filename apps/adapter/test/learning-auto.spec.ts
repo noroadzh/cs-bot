@@ -22,7 +22,42 @@ describe('LearningService auto-learning', () => {
     expect(svc.isAutoLearningEnabled()).toBe(false);
     expect(res.ingested).toBe(0);
     expect(knowledge.ingestQa).not.toHaveBeenCalled();
-    expect(svc.getQueue().length).toBeGreaterThan(0);
+    expect((await svc.getQueue()).length).toBeGreaterThan(0);
+  });
+
+  it('队列写入后可被新实例从存储读出', async () => {
+    setConfig({ AUTO_LEARNING_ENABLED: false, DATABASE_URL: 'postgres://x', TENANT_ID: 't1' });
+    const store: Record<string, Record<string, unknown>> = {};
+    const pool = {
+      query: jest.fn(async (sql: string, params?: unknown[]) => {
+        if (String(sql).includes('INSERT INTO learning_queue')) {
+          const key = String(params?.[1]);
+          store[key] = {
+            key,
+            questions: JSON.parse(String(params?.[2] ?? '[]')),
+            suggestedAnswer: params?.[3],
+            risk: params?.[4],
+            status: params?.[5],
+          };
+          return { rows: [] };
+        }
+        if (String(sql).includes('FROM learning_queue')) {
+          return {
+            rows: Object.values(store).filter((r) => r.status === 'queued'),
+          };
+        }
+        return { rows: [] };
+      }),
+      end: jest.fn(async () => undefined),
+    };
+    const knowledge = { ingestQa: jest.fn(async () => ({ datasetId: 'd', ids: ['1'] })) };
+    const first = new LearningService(knowledge as any, pool as any);
+    const clusters = first.cluster(['怎么退款', '怎么退款啊', '怎么退款呢']);
+    await first.suggestAndMaybeIngest(clusters, {});
+    const restarted = new LearningService(knowledge as any, pool as any);
+    const queued = await restarted.getQueue();
+    expect(queued.length).toBeGreaterThan(0);
+    expect(queued[0].questions[0]).toContain('退款');
   });
 
   it('开启后低风险且提供答案时自动入库并写审计', async () => {
