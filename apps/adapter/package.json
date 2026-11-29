@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prebuild": "pnpm --filter @cs-bot/shared build",
     "build": "nest build",
     "start": "nest start",
     "start:dev": "nest start --watch",

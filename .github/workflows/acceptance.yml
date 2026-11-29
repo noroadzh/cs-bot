@@ -46,6 +46,10 @@ jobs:
       - name: Install deps
         run: pnpm install --frozen-lockfile
 
+      # nest build 走 package types→dist；CI 无 shared dist 会级联成 ConfigService unknown
+      - name: Build workspace deps
+        run: pnpm --filter @cs-bot/shared build
+
       - name: Build adapter
         run: pnpm --filter @cs-bot/adapter build
 
