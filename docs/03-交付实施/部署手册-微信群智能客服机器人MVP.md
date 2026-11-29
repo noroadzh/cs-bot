@@ -1,15 +1,15 @@
-# 微信群智能客服机器人 MVP — 部署手册
+# 微信群智能客服 — 部署手册
 
 | 项 | 内容 |
 |---|---|
 | 文档名称 | 部署手册（私有化部署形态 A 为主，附 SaaS 形态租户开通） |
-| 版本 | V1.20（运营台库表登录 + 升级 bootstrap） |
-| 日期 | 2026-11-09 |
+| 版本 | V1.21（能力口径与迁移表对齐仓库；会话存档走导入管道） |
+| 日期 | 2026-11-29 |
 | 适用对象 | 客户方 IT / 运维人员、交付工程师 |
-| 适用系统 | 微信群智能客服机器人 MVP（对应《概要设计》V1.28 / 《详细设计》V1.18） |
-| 关联文档 | 《PRD V1.5》《概要设计 V1.28》《详细设计 V1.18》《测试报告 V1.5》《用户使用手册-SaaS版 V1.1》《用户使用手册-私有化版 V1.1》《项目报价单》 |
+| 适用系统 | 微信群智能客服（对应《概要设计》《详细设计》现行版；行为以 `openspec/specs/` 为准） |
+| 关联文档 | 根目录 `README.md`、《PRD》《部署包使用说明》《用户使用手册-SaaS版》《用户使用手册-私有化版》《项目报价单》；概要/详细设计仅内部 |
 
-> 拿到 `cs-bot-deploy-<version>.tar.gz` 后，按《部署包使用说明》解压、拉镜像并启动。本手册第 0 章是同一条安装顺序，第 3 章起是环境、运维和排障。SaaS 客户不在自己的机器上装系统，见第 0.2 节。
+> 拿到 `cs-bot-deploy-<version>.tar.gz` 后，按《部署包使用说明》解压、拉镜像并启动。本手册第 0 章是同一条安装顺序，第 3 章起是环境、运维和排障。SaaS 客户不在自己的机器上装系统，见第 0.2 节。多媒体识别、历史导入、SaaS 控制面、本地模型路由与会话存档导入均已纳入交付范围；按合同与 `.env` 开关启用，不是「未实现增项」。
 
 ---
 
@@ -239,11 +239,11 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.saas.yml up
 
 | 组件 | 镜像 | 内存限额 | 用途 |
 |---|---|---|---|
-| nginx | nginx:1.25-alpine | 128M | TLS 终结、反代、请求体限制 |
-| adapter | 交付方自研镜像（锁定 tag） | 512M | 适配层（消息管道/管理接口） |
-| fastgpt | fastgpt 官方镜像（锁定 tag） | 2.5G | 知识库、检索、问答编排、运营后台 |
-| pg | pgvector/pg15 | 1.2G | 业务表 + 向量库（两个 database） |
-| mongo | mongo:6 | 1G | FastGPT 元数据 |
+| nginx | nginx:1.27-alpine | 128M | TLS 终结、反代、请求体限制 |
+| adapter | 交付方自研镜像（锁定 tag） | 512M | 适配层（消息管道/管理接口；同镜像可启控制面入口） |
+| fastgpt | FastGPT 官方镜像（默认阿里云 `v4.8.17`，锁定 tag） | 2.5G | 知识库、检索、问答编排、运营后台 |
+| pg | pgvector/pgvector:pg16 | 1.2G | 业务表 + 向量库（两个 database） |
+| mongo | mongo:7 | 1G | FastGPT 元数据 |
 | redis | redis:7-alpine | 512M | 上下文/去重（可丢，不备份） |
 
 **端口矩阵**：443 公网（建议防火墙限源：企微回调段 + 运营网段）；8443 仅运维网段（FastGPT 管理后台，默认 `deny all`，见 §7.7）；3000/3001/5432/27017/6379 全部只在容器内网，**不映射宿主机**；SSH 22 限运维网段。
@@ -257,7 +257,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.saas.yml up
 | CPU / 内存 | 4C / 8G | 8C / 16G（知识库 > 500 篇或群 > 15 个时） |
 | 磁盘 | 100G SSD | 200G SSD（预留备份与素材空间） |
 | 带宽 | 5M | 10M（含素材外发） |
-| GPU（仅本地模型档，增项 D） | 无（云 API 档不需要） | T4 16G（7B int4）/ A10、L4 24G（7B fp16 或 14B） | 详见附录 D；纯 CPU 8C32G 仅低量兑底 |
+| GPU（仅本地模型档） | 无（云 API 档不需要） | T4 16G（7B int4）/ A10、L4 24G（7B fp16 或 14B） | 详见附录 D；纯 CPU 8C32G 仅低量兑底 |
 
 ### 3.2 软件依赖
 
@@ -279,7 +279,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.saas.yml up
 |---|---|---|
 | qyapi.weixin.qq.com | 443 | 企微 API（发消息/素材） |
 | api.deepseek.com | 443 | 主 LLM |
-| dashscope.aliyuncs.com | 443 | 通义 fallback / qwen-vl 视觉（增项 A） |
+| dashscope.aliyuncs.com | 443 | 通义 fallback / qwen-vl 视觉（多媒体识别） |
 
 ### 3.4 域名与证书
 
@@ -301,13 +301,14 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.saas.yml up
 ├── .env                        # 全部配置项（600 权限，含密钥）
 ├── config/keywords.yml         # 触发关键词（出厂默认 + 可自行增删）
 ├── config/sensitive-words.txt # 出站敏感词库（可自行增删，热加载）
-├── config/import-rules.yml    # 历史导入清洗规则（增项 B）
-├── config/import-blacklist.txt# 导入准入黑名单（增项 B）
+├── config/import-rules.yml    # 历史导入清洗规则
+├── config/import-blacklist.txt# 导入准入黑名单
 ├── apps/adapter/src/           # 迁移 SQL（全新安装由 compose 挂载）
 ├── license/license.lic         # 授权证书（交付方签发）
 ├── data/pg/  data/mongo/  data/redis/   # 数据卷（容器挂载）
-├── data/assets/               # 素材目录（增项 A，纳入备份）
+├── data/assets/               # 素材目录（纳入备份）
 ├── data/import/               # 导入临时区（自动清理，勿手动放文件）
+├── apps/admin-web/             # 运营台静态资源（租户 /console；平台侧由控制面挂载）
 └── backup/                    # 每日备份产物（保留 7 天）
 ```
 
@@ -445,7 +446,7 @@ vim .env
 | LLM_PRIMARY_BASE_URL | ★ | https://api.deepseek.com/v1 | 主 LLM 地址 |
 | LLM_PRIMARY_API_KEY | ★ | sk-xxx | 主 LLM Key（在 FastGPT 模型配置中同步填） |
 | LLM_FALLBACK_BASE_URL | ★ | https://dashscope.aliyuncs.com/compatible-mode/v1 | 通义地址 |
-| LLM_FALLBACK_API_KEY | ★ | sk-xxx | 通义 Key / qwen-vl（增项 A） |
+| LLM_FALLBACK_API_KEY | ★ | sk-xxx | 通义 Key / qwen-vl（多媒体识别可复用） |
 | REDIS_PASSWORD | | 留空 | 当前 Redis 健康检查不带口令；填写后容器会起不来 |
 | CONFIDENCE_THRESHOLD | | 0.75 | 置信度阈值（默认 0.75） |
 | CONTEXT_ROUNDS / CONTEXT_TTL_SEC | | 5 / 600 | 上下文轮数 / TTL |
@@ -466,8 +467,8 @@ vim .env
 | IMPORT_NAMES_FILE | | config/import-names.txt | 导入脱敏姓名词典 |
 | SLOW_REPLY_TEXT | | （默认话术） | 繁忙提示话术 |
 | MISS_RECORD_RETENTION_DAYS | | 90 | 未命中记录保留期 |
-| ASSET_MAX_FILE_MB / ASSET_MAX_VIDEO_MB | | 20 / 10 | 素材上限（增项 A） |
-| IMPORT_MAX_MSGS / IMPORT_MAX_FILE_MB | | 50000 / 200 | 导入上限（增项 B） |
+| ASSET_MAX_FILE_MB / ASSET_MAX_VIDEO_MB | | 20 / 10 | 素材上限 |
+| IMPORT_MAX_MSGS / IMPORT_MAX_FILE_MB | | 50000 / 200 | 历史导入上限 |
 | IMPORT_MAX_FILE_BYTES | | 10485760 | 知识导入单文件大小上限（字节，默认 10MB）（M10） |
 | IMPORT_MAX_FILE_BYTES_URL | | 10485760 | 知识导入 URL 抓取大小上限（字节，默认 10MB）（M10） |
 | MOCK_REDACTION | | false | 脱敏 mock 开关（默认 false，命中仍写 flag 但不替换文本） |
@@ -475,22 +476,21 @@ vim .env
 | PLATFORM_COMPOSE_DIR | | data/tenants | 租户实例 compose 落盘目录（默认 data/tenants）（M11） |
 | PLATFORM_PROVISION_TIMEOUT_MS | | 120000 | 租户实例健康探测超时（毫秒，默认 120s）（M11） |
 | TENANT_ID | | （空） | 当前实例所属租户 ID；配置后数据面按该租户做配额/状态准入（留空 = 不校验，私有化/未启用 M11） |
-| MODEL_MODE | | cloud | 模型通道：cloud（基线）/ hybrid（本地优先+云兑底）/ local（全本地）（增项 D） |
-| LOCAL_LLM_BASE_URL | | http://vllm:8000/v1 | 本地推理端点（增项 D） |
-| LOCAL_EMBEDDING_URL | | http://xinference:9997 | 本地 embedding 端点（增项 D） |
-| LOCAL_LLM_MODEL | | Qwen/Qwen2.5-7B-Instruct | 本地模型名称（增项 D） |
+| MODEL_MODE | | cloud | 模型通道：cloud / hybrid（本地优先+云兑底）/ local（全本地） |
+| LOCAL_LLM_BASE_URL | | http://vllm:8000/v1 | 本地推理端点 |
+| LOCAL_EMBEDDING_URL | | http://xinference:9997 | 本地 embedding 端点 |
+| LOCAL_LLM_MODEL | | Qwen/Qwen2.5-7B-Instruct | 本地模型名称 |
 | USAGE_REPORT_ENABLED | | false | 用量上报开关（私有化保持 false） |
 | USAGE_WEBHOOK_URL | | - | 用量上报 Webhook 地址（SaaS 形态填，私有化为空） |
 | OPS_WEBHOOK_URL | | - | 运维告警（license 到期/群数超限/LLM 双通道失败）；留空=关闭 |
 | LLM_ALERT_THRESHOLD / WINDOW_MS / COOLDOWN_MS | | 3 / 300000 / 1800000 | LLM 失败告警阈值、统计窗口、冷却 |
 | USAGE_REPORT_INTERVAL_MS | | 86400000 | 快照周期（默认 24h，毫秒） |
 | USAGE_PERIOD | | daily | 计量周期：daily / weekly / monthly |
-| QWEN_VL_BASE_URL | | - | 视觉模型端点（增项 A；为空则走 mock） |
-| QWEN_VL_API_KEY | | - | 视觉模型 Key（增项 A） |
-| QWEN_VL_MODEL | | qwen-vl-plus | 视觉模型名称（增项 A） |
-| QWEN_VL_MODEL | | qwen-vl-max | 视觉模型名称（增项 A） |
-| MAX_ASSET_REFS | | 2 | 单次回复最大引用素材数（增项 A） |
-| ASSET_MAX_FILE_MB | | 20 | 素材上限（增项 A） |
+| QWEN_VL_BASE_URL | | - | 视觉模型端点（为空则走 mock） |
+| QWEN_VL_API_KEY | | - | 视觉模型 Key |
+| QWEN_VL_MODEL | | qwen-vl-plus | 视觉模型名称（也可用 qwen-vl-max） |
+| MAX_ASSET_REFS | | 2 | 单次回复最大引用素材数 |
+| ASSET_MAX_FILE_MB | | 20 | 素材上限 |
 
 ### 7.4 放置证书与授权文件
 
@@ -523,23 +523,27 @@ docker compose -f deploy/docker-compose.yml ps   # 期望 6 个基线容器全�
 
 数据库结构变更以「追加式编号 SQL」落地，按文件名升序执行，不再二次迁移历史文件：
 
-| 编号 | 文件 | 内容 | 适用版本 |
+| 编号 | 文件 | 内容 | 适用 |
 |---|---|---|---|
-| 001 | `apps/adapter/src/miss/001-miss-record.sql` | 未命中记录表 | MVP 基线 |
-| 002 | `apps/adapter/src/media/002-asset.sql` | 素材表 | MVP 基线 |
-| 003 | `apps/adapter/src/license/003-licensed-chat.sql` | 授权会话表 | MVP 基线 |
-| 004 | `apps/adapter/src/import/004-import-job.sql` | 知识导入 `import_job` / `import_item` | M10 |
-| 005 | `apps/adapter/src/import/005-approved-qa.sql` | 审核通过 QA 语料表 | M10 |
-| 006 | `apps/adapter/src/import/006-import-job-stored-path.sql` | `import_job` 增加落盘路径列 | M10 |
-| 007 | `apps/adapter/src/platform/007-tenant.sql` | 租户 `tenant` / `tenant_quota` / `tenant_usage_daily` / `platform_audit_log` | M11 |
-| 013 | `apps/adapter/src/import/013-import-message-stage.sql` | 导入流式暂存表 | M10 |
-| 014 | `apps/adapter/src/import/014-import-dedup-counters.sql` | 条目去重键/会话元数据/阶段计数/导入租约 | M10 |
-| 015 | `apps/adapter/src/platform/015-tenant-offboarding.sql` | 注销令牌/T+7 计划/删除确认单 | M11 |
-| 016 | `apps/adapter/src/platform/016-runtime-gaps.sql` | dataset 标识、凭证交接标记、容量配额/用量、升级通知 | M10/M11 |
-| 017 | `apps/adapter/src/platform/017-tenant-contact.sql` | 租户联系人（升级/到期通知） | M11 |
-| 018 | `apps/adapter/src/platform/018-tenant-trialing.sql` | 租户状态 CHECK 纳入 `trialing`（幂等重建） | M11 |
+| 001 | `apps/adapter/src/miss/001-miss-record.sql` | 未命中记录表 | 基线 |
+| 002 | `apps/adapter/src/media/002-asset.sql` | 素材表 | 基线 |
+| 003 | `apps/adapter/src/license/003-licensed-chat.sql` | 授权会话表 | 基线 |
+| 004 | `apps/adapter/src/import/004-import-job.sql` | 知识导入 `import_job` / `import_item` | 导入 |
+| 005 | `apps/adapter/src/import/005-approved-qa.sql` | 审核通过 QA 语料表 | 导入 |
+| 006 | `apps/adapter/src/import/006-import-job-stored-path.sql` | `import_job` 增加落盘路径列 | 导入 |
+| 007 | `apps/adapter/src/platform/007-tenant.sql` | 租户 `tenant` / `tenant_quota` / `tenant_usage_daily` / `platform_audit_log` | 平台 |
+| 008 | `apps/adapter/src/platform/008-control-plane.sql` | 控制面表结构 | 平台 |
+| 009–012 | miss/media/usage/ports 增量 | 媒体状态、素材 md5、用量计数、租户端口 | 基线/平台 |
+| 013 | `apps/adapter/src/import/013-import-message-stage.sql` | 导入流式暂存表 | 导入 |
+| 014 | `apps/adapter/src/import/014-import-dedup-counters.sql` | 条目去重键/会话元数据/阶段计数/导入租约 | 导入 |
+| 015–020 | platform / miss / media / import 租户化与联系人、trialing、plan、指纹 | 注销、runtime gaps、联系人、trialing、plan、指纹多租户 | 平台 |
+| 021 | `apps/adapter/src/platform/021-billing-order.sql` | 计费订单 | 平台 |
+| 022 | `apps/adapter/src/platform/022-finetune-job.sql` | 微调任务 | 平台 |
+| 023 | `apps/adapter/src/platform/023-tenant-fingerprint-pending.sql` / `import/023-quality-inspection.sql` | 指纹待处理 / 质检 | 平台/导入 |
+| 024 | `apps/adapter/src/admin/024-admin-identity.sql` / `platform/024-admin-identity.sql` / `import/024-archive-ingest-state.sql` | 运营台身份 / 平台身份 / 会话存档接入状态 | 运营台/平台/存档 |
+| 025 | `apps/adapter/src/platform/025-billing-order-status.sql` | 计费订单状态机 | 平台 |
 
-> **应用方式**：全新安装时上述 SQL 已随 `docker compose` 挂载到 `pg` 容器的 `/docker-entrypoint-initdb.d/`，首启按编号自动执行；存量升级时 `docker exec -i pg psql -U <用户> -d <库>` 依次执行 `/app/migrate/*.sql`（镜像内按编号排序）。M10/M11 默认 `PLATFORM_ENABLED=false` 时不要求创建租户表，但建议随版本一并执行以保持结构一致。
+> **应用方式**：全新安装时上述 SQL 已随 `docker compose` 挂载到 `pg` 容器的 `/docker-entrypoint-initdb.d/`，首启按编号自动执行；存量升级时按镜像内 `/app/migrate/*.sql` 编号升序补跑。权威清单以 `deploy/docker-compose.yml` 与 `deploy/Dockerfile.adapter` 的引用为准；本表是运维速查，不必逐文件手抄。`PLATFORM_ENABLED=false` 时不要求启用控制面，但仍建议随版本一并执行迁移以保持结构一致。
 
 ### 7.6 初始化自检
 
@@ -553,8 +557,10 @@ curl -s -u admin:<口令> https://<域名>/admin/license
 # 期望：valid=true、剩余天数>0、maxChats 与合同一致
 # 4) 用量快照（若启用上报）
 curl -s -u admin:<口令> https://<域名>/admin/usage
-# 5) 素材列表（增项 A）
+# 5) 素材列表
 curl -s -u admin:<口令> https://<域名>/admin/assets
+# 6) 运营台（库表登录后打开）
+#    https://<域名>/console  → 导入 / 素材 / 会话存档（/archive）等页面
 ```
 
 ### 7.7 FastGPT 管理后台（知识运营）
@@ -599,7 +605,9 @@ sudo ./deploy/install.sh
 | 7 | 重启恢复 | `docker compose -f deploy/docker-compose.yml restart && docker compose -f deploy/docker-compose.yml ps` | 全部恢复，知识库数据不丢 |
 | 8 | 密钥检查 | `grep -r "Secret\|sk-" docker-compose.yml nginx/` | 无明文密钥 |
 | 9 | 用量端点 | `curl -u admin:... https://<域名>/admin/usage` | 返回 JSON 含 messagesReceived / tokensPrimary 等桶 |
-| 10 | 图片识别（增项 A） | 群内发一张产品图并 @机器人 | 返回图片描述文本；识别失败回引导话术且不阻塞文本问答 |
+| 10 | 图片识别 | 群内发一张产品图并 @机器人（需关闭 `MOCK_MEDIA_RECOGNIZE` 并配置 `QWEN_VL_*`） | 返回图片描述文本；识别失败回引导话术且不阻塞文本问答 |
+| 11 | 历史导入 | 运营台上传会话导出 / `POST /admin/import-jobs` | 生成 import job；低峰可跑完解析与审核 |
+| 12 | 会话存档 | 运营台 `/archive` 触发拉取或管理端 ingest | 产生可追踪的接入结果；成功则关联 import job（失败保留 errCode，不推进 cursor） |
 
 全部通过后进入 UAT（按 PRD AC 清单执行）。
 
@@ -809,9 +817,9 @@ tar czf logs.tgz logs deploy/nginx/logs
 | 机器人回复「系统繁忙」 | LLM 双通道失败/超时 | 查 DeepSeek 账户余额；`config-check` 验证 Key；看出站防火墙是否放行两个 LLM 域名 |
 | 容器反复重启 | ① .env 缺必填项（fail-fast） ② license 缺失/验签失败 | `docker compose -f deploy/docker-compose.yml logs adapter | head -50`，按日志提示补齐配置或证书 |
 | 回复内容被替换为安全话术 | 命中敏感词库 | 属预期行为；查审计日志确认命中词，必要时精简词库 |
-| 图片识别一直失败（增项 A） | qwen-vl 超时/配额 | 查 dashscope 出站与配额；识别失败会自动回引导话术，不影响文本问答 |
+| 图片识别一直失败 | qwen-vl 超时/配额 | 查 dashscope 出站与配额；识别失败会自动回引导话术，不影响文本问答 |
 | 用量端点空/缺桶 | 上报未启用或周期未到 | 确认 `USAGE_REPORT_ENABLED`；`USAGE_PERIOD=daily` 需等当日快照 |
-| 导入任务长时间无进度（增项 B） | 内存水位 >80% 自动暂挂 | 等待低峰自动续跑；`GET /admin/import-jobs/:id` 看进度与统计 |
+| 导入任务长时间无进度 | 内存水位 >80% 自动暂挂 | 等待低峰自动续跑；`GET /admin/import-jobs/:id` 看进度与统计 |
 | 磁盘告警 | 备份/日志堆积 | 清理 `backup/`（保留 7 天自动）；确认日志轮转生效 |
 | Redis OOM 重启 | maxmemory 到顶 | 默认 384M + allkeys-lru 自动驱逐；持续告警则考虑升配 |
 | 系统时间改动后机器人只回授权提示 | 时间回拨防护触发 | 把时间校正为真实时间后 `POST /admin/license/reload` |
@@ -891,18 +899,18 @@ CONFIDENCE_THRESHOLD=0.75
 CONTEXT_ROUNDS=5
 CONTEXT_TTL_SEC=600
 LLM_TIMEOUT_MS=15000
-# ---- 模型通道（增项 D：默认 cloud；本地档填 LOCAL_*）----
+# ---- 模型通道（默认 cloud；本地档填 LOCAL_*）----
 MODEL_MODE=cloud
 LOCAL_LLM_BASE_URL=
 LOCAL_EMBEDDING_URL=
 LOCAL_LLM_MODEL=
 MISS_RECORD_RETENTION_DAYS=90
 USAGE_REPORT_ENABLED=false
-# ---- 知识导入（M10，默认即可）----
+# ---- 知识导入（默认即可）----
 IMPORT_MAX_FILE_BYTES=10485760
 IMPORT_MAX_FILE_BYTES_URL=10485760
 MOCK_REDACTION=false
-# ---- 多租户控制面（M11，默认关闭；SaaS 形态开启）----
+# ---- 多租户控制面（默认关闭；SaaS 形态开启）----
 PLATFORM_ENABLED=false
 PLATFORM_COMPOSE_DIR=data/tenants
 PLATFORM_PROVISION_TIMEOUT_MS=120000
@@ -912,14 +920,14 @@ TENANT_ID=
 USAGE_WEBHOOK_URL=
 USAGE_REPORT_INTERVAL_MS=86400000
 USAGE_PERIOD=daily
-# ---- 增项 A：多媒体识别与素材管理（留空走 mock）----
+# ---- 多媒体识别与素材管理（留空走 mock）----
 QWEN_VL_BASE_URL=
 QWEN_VL_API_KEY=
 QWEN_VL_MODEL=qwen-vl-max
 MAX_ASSET_REFS=2
 ```
 
-## 附录 D：本地模型部署与切换（增项包 D）
+## 附录 D：本地模型部署与切换
 
 适用：数据不出域要求的客户。模型通道三档：`cloud`（基线，云 API）/ `hybrid`（本地优先，超时/故障自动切云）/ `local`（全本地，故障回繁忙话术不出域）。
 
@@ -968,14 +976,15 @@ sed -i 's/MODEL_MODE=cloud/MODEL_MODE=hybrid/' .env && docker compose -f deploy/
 | 授权状态 | `curl -u admin:*** https://<域名>/admin/license` |
 | 授权热加载 | `curl -X POST -u admin:*** https://<域名>/admin/license/reload` |
 | 用量快照 | `curl -s -u admin:*** https://<域名>/admin/usage` |
-| 素材列表（增项 A） | `curl -s -u admin:*** https://<域名>/admin/assets` |
-| 素材上传（增项 A） | `curl -s -u admin:*** -F "file=@xxx.jpg" https://<域名>/admin/assets` |
+| 素材列表 | `curl -s -u admin:*** https://<域名>/admin/assets` |
+| 素材上传 | `curl -s -u admin:*** -F "file=@xxx.jpg" https://<域名>/admin/assets` |
+| 运营台 | 浏览器打开 `https://<域名>/console`（库表 admin 登录） |
 | 手动备份 | `cd /opt/cs-bot && ./deploy/backup.sh` |
 | 进数据库 | `docker exec -it pg psql -U cs -d csbot` |
 
 ---
 
-*版本记录：V1.20（2026-11-03）§3.4 / 分步向导步骤 6 纳入 Let's Encrypt 申请与续期 hook（`deploy/issue-letsencrypt.sh`），明确禁止 openssl 自签上线。V1.19（2026-11-01）第 0 章增加分步向导 `deploy/setup.sh`：逐步说明参数作用与影响，部署后用 `--after` 对照企业微信接收消息和后续修改。V1.18（2026-10-31）§7.1 部署包同时包含适配层镜像、一键安装、镜像准备脚本和各服务配置。V1.17（2026-10-31）§7.1 增加不含镜像的安装包 `cs-bot-install`，用 `deploy/build-images.sh` 拉取五个公共镜像并构建适配层。V1.16（2026-10-31）新增第 0 章流程图和按命令执行的安装顺序；修正解压目录名、证书路径、`.env` 变量名、备份命令和数据库账号，与 `install.sh` / compose 一致。V1.0（2026-10-12）初版，随《概要设计》V1.7 一并发布；V1.1（2026-10-12）随概设 V1.8 新增本地模型附录 D 与 MODEL_MODE 配置。覆盖形态 A 全流程、形态 B 租户开通、本地模型档部署。V1.2（2026-10-29）导入接口路径统一为 `/admin/import-jobs`，部署包内容与客户/SaaS 编排拆分口径对齐。V1.3（2026-10-29）新增 §7.0 一键部署与调用关系图，`deploy/install.sh` 覆盖预检/目录/权限/启动/健康等待。V1.4（2026-10-29）新增附录 F SaaS 控制面说明（定位、能力、边界、部署方式）。V1.5（2026-10-29）用户手册按 SaaS/私有化拆分并补界面示意图，关联文档同步。V1.6（2026-10-29）新增 `deploy/collect-logs.sh`，§10.1 重写为日志定位/查看/下载（含无 SSH 场景）。V1.7（2026-10-29）未命中导出示例补 JSON 格式与掩码说明。V1.8（2026-10-29）补 LLM 双通道失败告警配置与容器自愈说明。V1.9（2026-10-29）补容器内存限额表与企微验签失败告警说明。V1.10（2026-10-30）新增 §7.7 FastGPT 管理后台入口（8443 + 白名单）。V1.11（2026-10-30）附录 A 开通步骤改为 API 写入密钥，删除不存在的租户管理页。V1.12（2026-10-30）§3/§5/§11 端口基线与安全自查补充 8443 管理口（仅运维网段）。V1.13（2026-10-30）§7.0/§7.3 补 SHA256SUMS 完整性校验与强口令要求。V1.14（2026-10-30）§9.2.1 新增 SaaS 租户备份 cron 与按需恢复步骤。V1.15（2026-10-30）§7.5 补迁移 018（trialing），关联文档版本行同步为概设 V1.28 / 详设 V1.18。*
+*版本记录：V1.21（2026-11-29）与根 README 对齐：去掉「未实现增项」表述；组件镜像版本对齐 compose（nginx 1.27 / pg16 / mongo 7）；§7.5.1 迁移表补到 025（含 archive ingest / billing status / admin identity）；冒烟补导入与会话存档；运营台 `/console` 写入自检与速查。V1.20（2026-11-03）§3.4 / 分步向导步骤 6 纳入 Let's Encrypt 申请与续期 hook（`deploy/issue-letsencrypt.sh`），明确禁止 openssl 自签上线。V1.19（2026-11-01）第 0 章增加分步向导 `deploy/setup.sh`：逐步说明参数作用与影响，部署后用 `--after` 对照企业微信接收消息和后续修改。V1.18（2026-10-31）§7.1 部署包同时包含适配层镜像、一键安装、镜像准备脚本和各服务配置。更早版本见仓库历史。*
 
 ### 附录 A.1 租户 FastGPT 初始化与密钥更新（运营步骤）
 
