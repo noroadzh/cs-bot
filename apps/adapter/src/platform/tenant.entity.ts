@@ -101,7 +101,8 @@ export type PlatformAuditAction =
   | 'shell_access'
   | 'tenant.fingerprint_collect'
   | 'license.reissue'
-  | 'license.reissue_failed';
+  | 'license.reissue_failed'
+  | 'billing.order.operator';
 
 export interface AuditAppendOpts {
   action: PlatformAuditAction;

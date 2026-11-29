@@ -44,17 +44,34 @@ export class SelfServeController {
     if (!body.email || !body.email.includes('@')) {
       throw new BadRequestException({ errCode: 'EMAIL_INVALID' });
     }
+    const wantsTrial = isFreeTrialPlan(body.plan);
     const tenant = await this.tenants.create(
       {
         name: body.name,
         contact: body.email,
-        plan: body.plan,
+        plan: body.plan === 'trial' ? 'standard' : body.plan,
         tenancyMode: body.tenancyMode,
         fingerprint: body.fingerprint,
       },
       'self-serve',
     );
-    return { tenantId: tenant.id, status: tenant.status, email: body.email, verified: false };
+    if (wantsTrial) {
+      const trial = await this.tenants.startTrial(tenant.id, 14, 'self-serve');
+      return {
+        tenantId: trial.id,
+        status: trial.status,
+        email: body.email,
+        verified: false,
+        nextStep: 'trial_started' as const,
+      };
+    }
+    return {
+      tenantId: tenant.id,
+      status: tenant.status,
+      email: body.email,
+      verified: false,
+      nextStep: 'needs_payment' as const,
+    };
   }
 
   @Post('orders')
@@ -77,4 +94,12 @@ export class SelfServeController {
     this.assertEnabled();
     return (await this.billing.getOrder(id)) ?? { errCode: 'ORDER_NOT_FOUND' };
   }
+}
+
+/** plan=trial or SELF_SERVE_FREE_TRIAL env/config → free trial path. */
+function isFreeTrialPlan(plan?: string): boolean {
+  if (plan === 'trial') return true;
+  const cfg = ConfigService.instance as { SELF_SERVE_FREE_TRIAL?: boolean | string };
+  const flag = cfg.SELF_SERVE_FREE_TRIAL;
+  return flag === true || flag === 'true' || flag === '1';
 }

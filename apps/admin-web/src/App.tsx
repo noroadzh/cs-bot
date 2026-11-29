@@ -9,6 +9,7 @@ import { TenantDetailPage } from './pages/platform/TenantDetailPage.js';
 import { TenantListPage } from './pages/platform/TenantListPage.js';
 import { RegisterPage } from './pages/platform/RegisterPage.js';
 import { BillingPage } from './pages/platform/BillingPage.js';
+import { OrderOpsPage } from './pages/platform/OrderOpsPage.js';
 import { AssetsPage } from './pages/tenant/AssetsPage.js';
 import { ConfigPage } from './pages/tenant/ConfigPage.js';
 import { ImportDetailPage } from './pages/tenant/ImportDetailPage.js';
@@ -48,6 +49,7 @@ const PLATFORM_COPY: Record<string, { kicker: string; title: string }> = {
   '/audit-logs': { kicker: '系统', title: '操作审计' },
   '/register': { kicker: '自助', title: '自助注册' },
   '/billing': { kicker: '自助', title: '自助续费' },
+  '/order-ops': { kicker: '平台', title: '订单运营' },
 };
 
 function pageCopy(surface: string, pathname: string) {
@@ -55,6 +57,7 @@ function pageCopy(surface: string, pathname: string) {
   if (pathname.startsWith('/import/')) return TENANT_COPY['/import'];
   if (pathname.startsWith('/tenants/')) return { kicker: '平台', title: '租户详情' };
   if (pathname.startsWith('/billing')) return PLATFORM_COPY['/billing'];
+  if (pathname.startsWith('/order-ops')) return PLATFORM_COPY['/order-ops'];
   return table[pathname] ?? { kicker: surface === 'platform' ? '平台' : '运营', title: '运营台' };
 }
 
@@ -98,6 +101,7 @@ export function App() {
       ];
       if (role === 'admin') {
         items.push(
+          { key: '/order-ops', label: <Link to="/order-ops">订单运营</Link> },
           { key: '/users', label: <Link to="/users">用户</Link> },
           { key: '/audit-logs', label: <Link to="/audit-logs">操作审计</Link> },
         );
@@ -150,7 +154,9 @@ export function App() {
                 ? '/'
                 : location.pathname.startsWith('/billing')
                   ? '/billing'
-                  : location.pathname,
+                  : location.pathname.startsWith('/order-ops')
+                    ? '/order-ops'
+                    : location.pathname,
           ]}
           items={menuItems}
         />
@@ -185,6 +191,8 @@ export function App() {
                 <Route path="/register" element={<RegisterPage />} />
                 <Route path="/billing" element={<BillingPage />} />
                 <Route path="/billing/orders/:id" element={<BillingPage />} />
+                <Route path="/order-ops" element={<OrderOpsPage />} />
+                <Route path="/order-ops/:id" element={<OrderOpsPage />} />
               </>
             ) : (
               <>

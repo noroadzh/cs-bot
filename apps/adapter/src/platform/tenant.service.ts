@@ -367,6 +367,81 @@ export class TenantService implements OnModuleDestroy {
   }
 
   // -------------------------------------------------------------------------
+  // Trial / paid activation (self-serve commercial loop)
+  // -------------------------------------------------------------------------
+
+  /** Mark a freshly registered tenant as trialing (free trial path). */
+  async startTrial(tenantId: string, days = 14, actor = 'self-serve'): Promise<Tenant> {
+    const tenant = await this.requireTenant(tenantId);
+    if (tenant.status !== 'created' && tenant.status !== 'trialing') {
+      throw new HttpException(
+        {
+          errCode: 'TENANT_TRIAL_FORBIDDEN',
+          detail: `startTrial not allowed from status "${tenant.status}"`,
+          currentStatus: tenant.status,
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (tenant.status === 'created') {
+      TenantStateMachine.assertTransition('created', 'trialing');
+    }
+    const trialDays = Number.isInteger(days) && days > 0 ? days : 14;
+    const expiredAt = new Date(Date.now() + trialDays * 86_400_000).toISOString();
+    await this.pool.query(
+      `UPDATE tenant SET status = 'trialing', expired_at = $2, updated_at = NOW() WHERE id = $1`,
+      [tenantId, expiredAt],
+    );
+    await this.audit.append({
+      action: 'tenant.create',
+      actor,
+      tenantId,
+      payload: { tenantId, trial: true, trialDays },
+    });
+    return this.requireTenant(tenantId);
+  }
+
+  /**
+   * First-purchase settlement: set subscription window then provision.
+   * Used when tenant is not yet serving (created / trialing / provisioning_failed).
+   */
+  async activateFromPayment(tenantId: string, days: number, actor = 'system'): Promise<Tenant> {
+    const tenant = await this.requireTenant(tenantId);
+    const from = tenant.status;
+    if (
+      from !== 'created' &&
+      from !== 'trialing' &&
+      from !== 'provisioning_failed' &&
+      from !== 'provisioning'
+    ) {
+      throw new HttpException(
+        {
+          errCode: 'TENANT_ACTIVATE_FORBIDDEN',
+          detail: `activateFromPayment not allowed from status "${from}"`,
+          currentStatus: from,
+        },
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (!Number.isInteger(days) || days < 1) {
+      throw new BadRequestException({
+        errCode: 'TENANT_ACTIVATE_INVALID',
+        detail: 'days must be a positive integer',
+      });
+    }
+    const expiredAt = new Date(Date.now() + days * 86_400_000).toISOString();
+    await this.pool.query(
+      `UPDATE tenant SET expired_at = $2, updated_at = NOW() WHERE id = $1`,
+      [tenantId, expiredAt],
+    );
+    if (from === 'provisioning') {
+      // Already mid-provision; subscription window updated, do not re-enter provision.
+      return this.requireTenant(tenantId);
+    }
+    return this.provision(tenantId, actor);
+  }
+
+  // -------------------------------------------------------------------------
   // Renew
   // -------------------------------------------------------------------------
 
@@ -374,8 +449,13 @@ export class TenantService implements OnModuleDestroy {
     const tenant = await this.requireTenant(tenantId);
 
     const fromStatus = tenant.status;
-    // Renew allowed from active or grace
-    if (fromStatus !== 'active' && fromStatus !== 'grace') {
+    // Renew: already-serving tenants (active/grace) or paused/suspended resume+extend
+    if (
+      fromStatus !== 'active' &&
+      fromStatus !== 'grace' &&
+      fromStatus !== 'paused' &&
+      fromStatus !== 'suspended'
+    ) {
       throw new HttpException(
         {
           errCode: 'TENANT_RENEW_FORBIDDEN',
@@ -403,10 +483,10 @@ export class TenantService implements OnModuleDestroy {
       baseMs + days * 86_400_000,
     ).toISOString();
 
-    // If grace → active, assert transition
-    const toStatus: string = fromStatus === 'grace' ? 'active' : fromStatus;
+    // Renew lands on active (grace/paused/suspended resume into serving)
+    const toStatus: import('./tenant.entity.js').TenantStatus = 'active';
     if (toStatus !== fromStatus) {
-      TenantStateMachine.assertTransition(fromStatus, toStatus as import('./tenant.entity.js').TenantStatus);
+      TenantStateMachine.assertTransition(fromStatus, toStatus);
     }
 
     // 先签发新 license，再落订阅；签发失败不更新到期时间

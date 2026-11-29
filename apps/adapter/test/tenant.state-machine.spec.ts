@@ -16,9 +16,16 @@ describe('TenantStateMachine — legal transitions', () => {
   // design D2 + spec 扩展
   const legal: [TenantStatus, TenantStatus][] = [
     ['created', 'provisioning'],
+    ['created', 'trialing'],
+
+    ['trialing', 'provisioning'],
+    ['trialing', 'active'],
+    ['trialing', 'terminated'],
 
     ['provisioning', 'active'],
     ['provisioning', 'provisioning_failed'],
+
+    ['provisioning_failed', 'provisioning'],
 
     ['active', 'grace'],
     ['active', 'suspended'],
@@ -54,7 +61,7 @@ describe('TenantStateMachine — legal transitions', () => {
 // ---- 非法转移 ----
 describe('TenantStateMachine — illegal transitions', () => {
   const illegal: [TenantStatus, TenantStatus][] = [
-    // created 只能进 provisioning
+    // created → provisioning | trialing
     ['created', 'active'],
     ['created', 'grace'],
     ['created', 'paused'],

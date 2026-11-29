@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { AdminAuthModule } from '../admin/admin-auth.module.js';
 import { ConfigService } from '../config/config.service.js';
 import { PlatformController } from './platform.controller.js';
+import { BillingOpsController } from './billing-ops.controller.js';
 import { SelfServeController } from './self-serve.controller.js';
 import { SelfServeWebhooksController } from './self-serve-webhooks.controller.js';
 import { GpuCatalogController } from './gpu-catalog.controller.js';
@@ -53,6 +54,7 @@ export class PlatformModule {
       imports: [QaEngineModule, AdminAuthModule],
       controllers: [
         PlatformController,
+        BillingOpsController,
         SelfServeController,
         SelfServeWebhooksController,
         GpuCatalogController,

@@ -5,7 +5,10 @@ import {
   createBillingOrder,
   getBillingOrder,
   mockPayOrder,
+  resolveOrderProgress,
   SelfServeError,
+  shouldPollOrder,
+  type CommercialProgress,
   type SelfServeOrder,
 } from '../../selfServeApi.js';
 
@@ -53,6 +56,83 @@ function PrepayArtifact({ order }: { order: SelfServeOrder }) {
   return 'mock 通道可点击「模拟支付」；真实通道请完成支付后自动轮询状态。';
 }
 
+type AlertType = 'success' | 'info' | 'warning' | 'error';
+
+export function orderProgressView(order: SelfServeOrder): {
+  type: AlertType;
+  title: string;
+  detail: string;
+  progress: CommercialProgress;
+} {
+  const progress = resolveOrderProgress(order);
+  switch (progress) {
+    case 'awaiting_payment':
+      return {
+        type: 'info',
+        title: '等待支付',
+        detail: '订单已创建，请完成支付。页面会自动刷新状态。',
+        progress,
+      };
+    case 'paid_provisioning':
+      return {
+        type: 'success',
+        title: '支付成功，开通中',
+        detail: '款项已确认，正在激活/开通实例，请稍候。',
+        progress,
+      };
+    case 'paid_active':
+      return {
+        type: 'success',
+        title: '支付成功，已开通',
+        detail: '订单已完成，租户可正常使用。',
+        progress,
+      };
+    case 'expired':
+      return {
+        type: 'warning',
+        title: '订单已过期',
+        detail: '支付时限已过。请重新创建订单，或联系支持。',
+        progress,
+      };
+    case 'manual_review':
+      return {
+        type: 'warning',
+        title: '人工审核中',
+        detail: '订单进入人工审核，请等待运营处理或联系支持。',
+        progress,
+      };
+    case 'failed':
+      return {
+        type: 'error',
+        title: '订单失败',
+        detail: '支付或处理失败。可重试下单，或联系支持。',
+        progress,
+      };
+    case 'refunded':
+      return {
+        type: 'info',
+        title: '已退款',
+        detail: '该订单已退款，如需继续使用请重新下单。',
+        progress,
+      };
+    case 'created':
+    default:
+      return {
+        type: 'info',
+        title: '订单已创建',
+        detail: order.channel === 'mock' ? '可使用模拟支付完成沙箱流程。' : '准备支付中。',
+        progress,
+      };
+  }
+}
+
+function canMockPay(order: SelfServeOrder): boolean {
+  return (
+    order.channel === 'mock' &&
+    (order.status === 'created' || order.status === 'awaiting_payment')
+  );
+}
+
 export function BillingPage() {
   const location = useLocation();
   const initialTenant = (location.state as { tenantId?: string } | null)?.tenantId ?? '';
@@ -64,18 +144,23 @@ export function BillingPage() {
   const [amountCents, setAmountCents] = useState(9900);
 
   useEffect(() => {
-    if (!order || order.status === 'paid' || !polling) return;
+    if (!order || !polling || !shouldPollOrder(order)) {
+      if (order && polling && !shouldPollOrder(order)) setPolling(false);
+      return;
+    }
     const timer = window.setInterval(async () => {
       try {
         const fresh = await getBillingOrder(order.id);
         setOrder(fresh);
-        if (fresh.status === 'paid') setPolling(false);
+        if (!shouldPollOrder(fresh)) setPolling(false);
       } catch {
         /* ignore transient poll errors */
       }
     }, 1500);
     return () => window.clearInterval(timer);
   }, [order, polling]);
+
+  const view = order ? orderProgressView(order) : null;
 
   return (
     <Card style={{ maxWidth: 640 }}>
@@ -109,7 +194,7 @@ export function BillingPage() {
                   amountCents,
                 });
                 setOrder(created);
-                setPolling(created.channel !== 'mock' || created.status !== 'paid');
+                setPolling(shouldPollOrder(created));
               } catch (e) {
                 setErrCode(e instanceof SelfServeError ? e.errCode : 'UNKNOWN');
               }
@@ -117,14 +202,14 @@ export function BillingPage() {
           >
             创建订单
           </Button>
-          {order?.channel === 'mock' && order.status === 'created' ? (
+          {order && canMockPay(order) ? (
             <Button
               onClick={async () => {
                 setErrCode(undefined);
                 try {
                   const paid = await mockPayOrder(order.id);
                   setOrder(paid);
-                  setPolling(false);
+                  setPolling(shouldPollOrder(paid));
                 } catch (e) {
                   setErrCode(e instanceof SelfServeError ? e.errCode : 'UNKNOWN');
                 }
@@ -135,12 +220,35 @@ export function BillingPage() {
           ) : null}
         </Space>
       </Form>
-      {order ? (
+      {order && view ? (
         <Alert
           style={{ marginTop: 16 }}
-          type={order.status === 'paid' ? 'success' : 'info'}
-          message={`订单 ${order.id} · ${order.channel} · ${order.status}`}
-          description={<PrepayArtifact order={order} />}
+          type={view.type}
+          showIcon
+          data-testid="billing-order-status"
+          message={`${view.title} · ${order.id} · ${order.channel} · ${order.status}`}
+          description={
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              <Typography.Text data-testid="billing-progress">{view.detail}</Typography.Text>
+              <Typography.Text type="secondary" data-testid="billing-progress-code">
+                progress={view.progress}
+                {order.tenantStatus ? ` · tenant=${order.tenantStatus}` : ''}
+              </Typography.Text>
+              {view.progress === 'awaiting_payment' || view.progress === 'created' ? (
+                <PrepayArtifact order={order} />
+              ) : null}
+              {view.progress === 'expired' || view.progress === 'failed' ? (
+                <Typography.Text type="secondary">
+                  建议：重新创建订单，或联系平台支持处理。
+                </Typography.Text>
+              ) : null}
+              {view.progress === 'manual_review' ? (
+                <Typography.Text type="secondary">
+                  建议：等待人工审核结果，或联系平台支持。
+                </Typography.Text>
+              ) : null}
+            </Space>
+          }
         />
       ) : null}
       <Typography.Paragraph style={{ marginTop: 16, marginBottom: 0 }}>

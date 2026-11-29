@@ -1,15 +1,16 @@
 /**
  * TenantStateMachine — M11 租户生命周期转移表
  *
- * 合法转移（design D2 + spec 扩展）：
- *   created           → provisioning
+ * 合法转移（design D2 + commercial-loop 扩展）：
+ *   created           → provisioning | trialing
+ *   trialing          → provisioning | active | terminated
  *   provisioning      → active | provisioning_failed
  *   active            → grace | suspended | terminated | paused
  *   grace             → active | suspended | paused
  *   suspended         → active | terminated
  *   paused            → active | terminated
  *   active|grace|suspended|paused → offboarding → terminated
- *   provisioning_failed → terminated
+ *   provisioning_failed → provisioning | terminated
  *
  * 任何非法转移抛 IllegalTenantTransition（HTTP 409）。
  */
@@ -32,8 +33,9 @@ export class IllegalTenantTransition extends HttpException {
 }
 
 const TRANSITIONS: Record<TenantStatus, readonly TenantStatus[]> = {
-  created: ['provisioning'],
-  trialing: ['active', 'terminated'],
+  created: ['provisioning', 'trialing'],
+  // trial → paid activation goes through provisioning; trial end may go active|terminated
+  trialing: ['provisioning', 'active', 'terminated'],
   provisioning: ['active', 'provisioning_failed'],
   active: ['grace', 'suspended', 'terminated', 'paused', 'offboarding'],
   grace: ['active', 'suspended', 'paused', 'terminated', 'offboarding'],

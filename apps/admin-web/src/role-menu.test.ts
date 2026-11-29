@@ -7,6 +7,12 @@ function tenantKeysForRole(role: 'admin' | 'operator'): string[] {
   return base;
 }
 
+function platformKeysForRole(role: 'admin' | 'operator'): string[] {
+  const base = ['/', '/audit', '/register', '/billing'];
+  if (role === 'admin') return [...base, '/order-ops', '/users', '/audit-logs'];
+  return base;
+}
+
 describe('role menu gating', () => {
   it('hides users/audit/license/config from operator', () => {
     const keys = tenantKeysForRole('operator');
@@ -20,5 +26,16 @@ describe('role menu gating', () => {
     const keys = tenantKeysForRole('admin');
     expect(keys).toContain('/users');
     expect(keys).toContain('/audit-logs');
+  });
+
+  it('hides order-ops from platform operator', () => {
+    const keys = platformKeysForRole('operator');
+    expect(keys).not.toContain('/order-ops');
+    expect(keys).not.toContain('/users');
+  });
+
+  it('shows order-ops for platform admin', () => {
+    const keys = platformKeysForRole('admin');
+    expect(keys).toContain('/order-ops');
   });
 });

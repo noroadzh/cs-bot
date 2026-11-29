@@ -44,7 +44,13 @@ describe('Billing + archive + shared tenant scope', () => {
   afterEach(() => resetConfig());
 
   it('支付成功落库、调用 renew 并记审计', async () => {
-    const tenants = { renew: jest.fn(async () => ({ id: 't1' })) };
+    const renew = jest.fn(async () => ({ id: 't1', status: 'active' }));
+    const requireTenant = jest.fn(async () => ({
+      id: 't1',
+      status: 'active',
+      host: 't1.example.com',
+    }));
+    const tenants = { renew, requireTenant, activateFromPayment: jest.fn() };
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any);
@@ -56,7 +62,7 @@ describe('Billing + archive + shared tenant scope', () => {
     });
     const paid = await billing.markPaid(order.id);
     expect(paid.status).toBe('paid');
-    expect(tenants.renew.mock.calls[0]).toEqual(['t1', 30, 'payment-webhook']);
+    expect(renew.mock.calls[0]).toEqual(['t1', 30, 'payment-webhook']);
     expect(audit.append.mock.calls.length).toBe(1);
     expect(pool.query.mock.calls.some((c) => String(c[0]).includes('INSERT'))).toBe(true);
   });

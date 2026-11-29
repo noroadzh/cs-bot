@@ -156,6 +156,25 @@ Control-plane billing settlement (mock pay and provider webhook mark-paid) MUST 
 - **WHEN** a verified provider webhook marks an order paid
 - **THEN** an audit entry for billing settlement is recorded with order and tenant identifiers
 
+### Requirement: Commercial loop billing order audit entries
+
+Control-plane commercial-loop actions MUST audit more than automatic settlement. In addition to webhook/mock settlement, the audit trail MUST cover self-serve order creation, order expiry, and operator fallback actions (`manual_review`, `failed`, `paid`, `refunded`) with order id, tenant id, channel, outcome, and reason, without storing payment credentials or full account secrets.
+
+#### Scenario: Order creation is audited
+
+- **WHEN** a self-serve order is created
+- **THEN** an audit entry records the order id, tenant id, channel, and creation outcome
+
+#### Scenario: Operator fallback is audited
+
+- **WHEN** an operator manually moves an order to `manual_review`, `failed`, `paid`, or `refunded`
+- **THEN** an audit entry records the actor, reason, order id, tenant id, and resulting outcome
+
+#### Scenario: Order expiry is audited
+
+- **WHEN** an unpaid order expires by timeout handling
+- **THEN** an audit entry records that expiry outcome for the affected order
+
 ### Requirement: Request-level audit alongside chained mutation audit
 
 The control plane MUST record a **request-level** operation audit entry for every `/platform/*` management API call as defined by `admin-identity` (`admin_audit_log` / `GET /platform/audit-logs`). This request-level log MUST coexist with the existing append-only **hash-chained** mutation audit (`platform-audit` entries with `reason`, `prev_hash`/`hash`, `GET /platform/audit-log`, and `GET /platform/audit-log/verify`). Request-level audit MUST NOT replace, weaken, or skip chained mutation audit for successful dangerous mutations. Successful platform mutations that today require a non-empty `reason` MUST still write exactly one chained audit entry with that reason.

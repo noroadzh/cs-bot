@@ -151,11 +151,13 @@ function buildAlipayNotifyFixture(opts: {
   return { ...fields, sign: signature };
 }
 
-function makeBillingPool() {
+function makeBillingPool(opts?: { createdAtById?: Record<string, string> }) {
   const store = new Map<string, Record<string, unknown>>();
   return {
+    store,
     query: jest.fn(async (sql: string, params: unknown[] = []) => {
       if (sql.includes('INSERT INTO billing_order')) {
+        const id = String(params[0]);
         const row = {
           id: params[0],
           tenant_id: params[1],
@@ -163,15 +165,45 @@ function makeBillingPool() {
           amount_cents: params[3],
           channel: params[4],
           status: 'created',
-          created_at: new Date().toISOString(),
+          created_at: opts?.createdAtById?.[id] ?? new Date().toISOString(),
           paid_at: null,
         };
-        store.set(String(params[0]), row);
+        store.set(id, row);
         return { rows: [row] };
       }
       if (sql.includes('FROM billing_order WHERE id')) {
         const row = store.get(String(params[0]));
         return { rows: row ? [row] : [] };
+      }
+      if (sql.includes('UPDATE billing_order') && sql.includes("status = 'awaiting_payment'")) {
+        const row = store.get(String(params[0]));
+        if (!row) return { rows: [] };
+        if (row.status === 'created') row.status = 'awaiting_payment';
+        return { rows: [row] };
+      }
+      if (sql.includes('UPDATE billing_order') && sql.includes("status = 'expired'")) {
+        const row = store.get(String(params[0]));
+        if (!row) return { rows: [] };
+        if (row.status === 'created' || row.status === 'awaiting_payment') {
+          row.status = 'expired';
+        }
+        return { rows: [row] };
+      }
+      if (sql.includes('UPDATE billing_order') && sql.includes('SET status = $2')) {
+        const row = store.get(String(params[0]));
+        if (!row) return { rows: [] };
+        const next = String(params[1]);
+        if (row.status === next) return { rows: [row] };
+        row.status = next;
+        if (next === 'paid') row.paid_at = row.paid_at ?? new Date().toISOString();
+        return { rows: [row] };
+      }
+      if (sql.includes('UPDATE billing_order') && sql.includes("status = 'paid'")) {
+        const row = store.get(String(params[0]));
+        if (!row || row.status === 'paid') return { rows: row ? [row] : [] };
+        row.status = 'paid';
+        row.paid_at = new Date().toISOString();
+        return { rows: [row] };
       }
       if (sql.includes('UPDATE billing_order')) {
         const row = store.get(String(params[0]));
@@ -179,6 +211,16 @@ function makeBillingPool() {
         row.status = 'paid';
         row.paid_at = new Date().toISOString();
         return { rows: [row] };
+      }
+      if (sql.includes('FROM billing_order') && sql.includes('status IN')) {
+        // expire sweep: return matching unpaid rows by created_at
+        const before = params[0] ? new Date(String(params[0])).getTime() : 0;
+        const rows = [...store.values()].filter((row) => {
+          const st = String(row.status);
+          if (st !== 'created' && st !== 'awaiting_payment') return false;
+          return new Date(String(row.created_at)).getTime() < before;
+        });
+        return { rows };
       }
       return { rows: [] };
     }),
@@ -248,6 +290,26 @@ function buildWechatNotifyFixture(opts: {
   };
 }
 
+/** Serving tenant stub: markPaid takes renew path. */
+function renewTenantsStub() {
+  const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({
+    id: 't1',
+    status: 'active',
+  }));
+  const activateFromPayment = jest.fn(async () => ({ id: 't1', status: 'active' }));
+  const requireTenant = jest.fn(async () => ({
+    id: 't1',
+    status: 'active',
+    host: 't1.example.com',
+  }));
+  return {
+    renew,
+    activateFromPayment,
+    requireTenant,
+    tenants: { renew, activateFromPayment, requireTenant },
+  };
+}
+
 describe('platform billing providers', () => {
   beforeEach(() => setConfig({ SELF_SERVE_ENABLED: true }));
   afterEach(() => resetConfig());
@@ -265,8 +327,7 @@ describe('platform billing providers', () => {
     const { env } = wechatNativeEnvStub();
     setConfig(env);
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -278,7 +339,7 @@ describe('platform billing providers', () => {
       channel: 'wechat',
     });
 
-    expect(created.status).toBe('created');
+    expect(created.status).toBe('awaiting_payment');
     expect(created.prepay?.provider).toBe('wechat');
     expect(created.prepay?.payload.code_url).toBe(CODE_URL);
     expect(created.prepay?.payload.outTradeNo).toBe(created.id);
@@ -343,8 +404,7 @@ describe('platform billing providers', () => {
     const { env } = wechatNativeEnvStub();
     setConfig(env);
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -366,15 +426,14 @@ describe('platform billing providers', () => {
     });
     expect(renew).not.toHaveBeenCalled();
     const still = await billing.getOrder(created.id);
-    expect(still?.status).toBe('created');
+    expect(still?.status).toBe('awaiting_payment');
   });
 
   it('官方微信 notify → markPaid 一次；重复不双续费；金额不符拒绝', async () => {
     const { env, platform } = wechatNativeEnvStub();
     setConfig(env);
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -384,7 +443,7 @@ describe('platform billing providers', () => {
       amountCents: 9900,
       channel: 'wechat',
     });
-    expect(created.status).toBe('created');
+    expect(created.status).toBe('awaiting_payment');
     expect(renew).not.toHaveBeenCalled();
 
     const webhooks = new SelfServeWebhooksController(billing);
@@ -425,15 +484,14 @@ describe('platform billing providers', () => {
       });
     }
     expect(renew).toHaveBeenCalledTimes(1);
-    expect((await billing.getOrder(mismatchOrder.id))?.status).toBe('created');
+    expect((await billing.getOrder(mismatchOrder.id))?.status).toBe('awaiting_payment');
   });
 
   it('官方支付宝 notify → markPaid 一次；重复不双续费；金额不符拒绝', async () => {
     const { env, alipayPlatform } = alipayNativeEnvStub();
     setConfig(env);
     const httpPost = stubAlipayHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -476,15 +534,14 @@ describe('platform billing providers', () => {
         errCode: 'PAYMENT_AMOUNT_MISMATCH',
       });
     }
-    expect((await billing.getOrder(mismatchOrder.id))?.status).toBe('created');
+    expect((await billing.getOrder(mismatchOrder.id))?.status).toBe('awaiting_payment');
   });
 
   it('无效 webhook 签名拒绝且订单不变', async () => {
     const { env, platform } = wechatNativeEnvStub();
     setConfig(env);
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -511,15 +568,14 @@ describe('platform billing providers', () => {
       });
     }
     expect(renew).not.toHaveBeenCalled();
-    expect((await billing.getOrder(created.id))?.status).toBe('created');
+    expect((await billing.getOrder(created.id))?.status).toBe('awaiting_payment');
   });
 
   it('微信非 SUCCESS trade_state 不得 markPaid', async () => {
     const { env, platform } = wechatNativeEnvStub();
     setConfig(env);
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -546,15 +602,14 @@ describe('platform billing providers', () => {
       });
     }
     expect(renew).not.toHaveBeenCalled();
-    expect((await billing.getOrder(created.id))?.status).toBe('created');
+    expect((await billing.getOrder(created.id))?.status).toBe('awaiting_payment');
   });
 
   it('支付宝占位 HMAC body 在真实渠道下拒绝', async () => {
     const { env } = alipayNativeEnvStub();
     setConfig(env);
     const httpPost = stubAlipayHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -575,8 +630,7 @@ describe('platform billing providers', () => {
   });
 
   it('无凭证 mock 通道可走 pay 端点', async () => {
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any);
@@ -599,8 +653,7 @@ describe('platform billing providers', () => {
       ...env,
     });
     const httpPost = stubWechatHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -638,8 +691,7 @@ describe('platform billing providers', () => {
     const { env } = alipayNativeEnvStub();
     setConfig(env);
     const httpPost = stubAlipayHttp();
-    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({ id: 't1' }));
-    const tenants = { renew };
+    const { renew, tenants } = renewTenantsStub();
     const audit = { append: jest.fn(async () => undefined) };
     const pool = makeBillingPool();
     const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
@@ -651,7 +703,7 @@ describe('platform billing providers', () => {
       channel: 'alipay',
     });
 
-    expect(created.status).toBe('created');
+    expect(created.status).toBe('awaiting_payment');
     expect(created.prepay?.provider).toBe('alipay');
     expect(created.prepay?.payload.qr_code).toBe(QR_CODE);
     expect(created.prepay?.payload.outTradeNo).toBe(created.id);
@@ -779,5 +831,436 @@ describe('platform billing providers', () => {
     await expect(providerBadCode.createPrepay({ id: 'ord-bad', amountCents: 100 })).rejects.toThrow(
       /precreate failed/i,
     );
+  });
+});
+
+describe('platform billing commercial loop', () => {
+  beforeEach(() => setConfig({ SELF_SERVE_ENABLED: true }));
+  afterEach(() => resetConfig());
+
+  function stubTenants(status: string) {
+    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({
+      id: 't1',
+      status: status === 'grace' ? 'active' : status,
+    }));
+    const activateFromPayment = jest.fn(async (_id: string, _days: number, _actor?: string) => ({
+      id: 't1',
+      status: 'provisioning',
+    }));
+    const requireTenant = jest.fn(async () => ({
+      id: 't1',
+      status,
+      host: status === 'active' || status === 'grace' ? 't1.example.com' : null,
+    }));
+    return {
+      renew,
+      activateFromPayment,
+      requireTenant,
+      tenants: { renew, activateFromPayment, requireTenant },
+    };
+  }
+
+  it('首购订单 paid 后触发 activateFromPayment 而不是仅 renew', async () => {
+    const { renew, activateFromPayment, tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+    const paid = await billing.markPaid(order.id, 'mock-pay');
+    expect(paid.status).toBe('paid');
+    expect(activateFromPayment).toHaveBeenCalledWith('t1', 30, 'mock-pay');
+    expect(renew).not.toHaveBeenCalled();
+  });
+
+  it('续费订单 paid 后只 renew 不 activate', async () => {
+    const { renew, activateFromPayment, tenants } = stubTenants('active');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+    await billing.markPaid(order.id, 'webhook');
+    expect(renew).toHaveBeenCalledWith('t1', 30, 'webhook');
+    expect(activateFromPayment).not.toHaveBeenCalled();
+  });
+
+  it('grace 租户续费走 renew 不重建', async () => {
+    const { renew, activateFromPayment, tenants } = stubTenants('grace');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 14,
+      amountCents: 500,
+      channel: 'mock',
+    });
+    await billing.markPaid(order.id, 'webhook');
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(activateFromPayment).not.toHaveBeenCalled();
+  });
+
+  it('真实渠道 prepay 成功后订单为 awaiting_payment', async () => {
+    const { env } = wechatNativeEnvStub();
+    setConfig(env);
+    const httpPost = stubWechatHttp();
+    const { tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any, httpPost);
+    const created = await billing.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'wechat',
+    });
+    expect(created.status).toBe('awaiting_payment');
+    expect(created.prepay?.payload.code_url).toBe(CODE_URL);
+  });
+
+  it('未支付订单超过截止时间变为 expired，轮询不再视为 pending', async () => {
+    const { tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 7,
+      amountCents: 100,
+      channel: 'mock',
+    });
+    const row = pool.store.get(order.id)!;
+    row.created_at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+
+    const viewed = await billing.getOrder(order.id);
+    expect(viewed?.status).toBe('expired');
+    expect(viewed?.commercialProgress).toBe('expired');
+  });
+
+  it('getOrder 暴露 awaiting_payment / paid_provisioning / paid_active', async () => {
+    const audit = { append: jest.fn(async () => undefined) };
+
+    const awaiting = stubTenants('created');
+    const poolA = makeBillingPool();
+    const billingA = new BillingService(awaiting.tenants as any, audit as any, poolA as any);
+    const { env } = wechatNativeEnvStub();
+    setConfig(env);
+    const httpPost = stubWechatHttp();
+    const billingAwait = new BillingService(
+      awaiting.tenants as any,
+      audit as any,
+      poolA as any,
+      httpPost,
+    );
+    const o1 = await billingAwait.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'wechat',
+    });
+    const v1 = await billingAwait.getOrder(o1.id);
+    expect(v1?.status).toBe('awaiting_payment');
+    expect(v1?.commercialProgress).toBe('awaiting_payment');
+
+    const provisioning = stubTenants('provisioning');
+    const poolB = makeBillingPool();
+    const billingB = new BillingService(provisioning.tenants as any, audit as any, poolB as any);
+    const o2 = await billingB.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+    poolB.store.get(o2.id)!.status = 'paid';
+    poolB.store.get(o2.id)!.paid_at = new Date().toISOString();
+    const v2 = await billingB.getOrder(o2.id);
+    expect(v2?.status).toBe('paid');
+    expect(v2?.commercialProgress).toBe('paid_provisioning');
+
+    const active = stubTenants('active');
+    const poolC = makeBillingPool();
+    const billingC = new BillingService(active.tenants as any, audit as any, poolC as any);
+    const o3 = await billingC.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+    poolC.store.get(o3.id)!.status = 'paid';
+    poolC.store.get(o3.id)!.paid_at = new Date().toISOString();
+    const v3 = await billingC.getOrder(o3.id);
+    expect(v3?.commercialProgress).toBe('paid_active');
+  });
+
+  it('自助注册 nextStep 区分 trial 与 needs_payment', async () => {
+    const { SelfServeController } = await import('../src/platform/self-serve.controller.js');
+    const create = jest.fn(async (_input: unknown, _actor?: string) => ({
+      id: 'tenant-new',
+      status: 'created',
+    }));
+    const startTrial = jest.fn(
+      async (_id: string, _days?: number, _actor?: string) => ({
+        id: 'tenant-new',
+        status: 'trialing',
+      }),
+    );
+    const tenants = { create, startTrial };
+    const billing = {} as BillingService;
+    const ctrl = new SelfServeController(tenants as any, billing);
+
+    const paidPlan = await ctrl.register({
+      name: 'Acme',
+      email: 'a@example.com',
+      plan: 'standard',
+    });
+    expect(paidPlan).toMatchObject({
+      tenantId: 'tenant-new',
+      nextStep: 'needs_payment',
+    });
+    expect(startTrial).not.toHaveBeenCalled();
+
+    create.mockImplementation(async () => ({ id: 'tenant-trial', status: 'created' }));
+    startTrial.mockImplementation(async (id: string) => ({ id, status: 'trialing' }));
+    const trialPlan = await ctrl.register({
+      name: 'TrialCo',
+      email: 't@example.com',
+      plan: 'trial',
+    });
+    expect(trialPlan).toMatchObject({
+      tenantId: 'tenant-trial',
+      nextStep: 'trial_started',
+    });
+    expect(startTrial).toHaveBeenCalledWith('tenant-trial', 14, 'self-serve');
+  });
+});
+
+describe('platform billing operator fallback', () => {
+  beforeEach(() => setConfig({ SELF_SERVE_ENABLED: true }));
+  afterEach(() => resetConfig());
+
+  function stubTenants(status: string) {
+    const renew = jest.fn(async (_id: string, _days: number, _actor?: string) => ({
+      id: 't1',
+      status: 'active',
+    }));
+    const activateFromPayment = jest.fn(async (_id: string, _days: number, _actor?: string) => ({
+      id: 't1',
+      status: 'provisioning',
+    }));
+    const requireTenant = jest.fn(async () => ({
+      id: 't1',
+      status,
+      host: status === 'active' ? 't1.example.com' : null,
+    }));
+    return {
+      renew,
+      activateFromPayment,
+      requireTenant,
+      tenants: { renew, activateFromPayment, requireTenant },
+    };
+  }
+
+  it('无 reason 拒绝人工处置', async () => {
+    const { tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+    await expect(
+      billing.operatorTransition(order.id, {
+        status: 'manual_review',
+        reason: '   ',
+        actor: 'admin',
+      }),
+    ).rejects.toMatchObject({
+      response: { errCode: 'PLATFORM_REASON_REQUIRED' },
+    });
+    expect(audit.append).not.toHaveBeenCalled();
+  });
+
+  it('人工 paid 触发 activate 且重复调用不双激活', async () => {
+    const { renew, activateFromPayment, tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 30,
+      amountCents: 9900,
+      channel: 'mock',
+    });
+
+    const paid = await billing.operatorTransition(order.id, {
+      status: 'paid',
+      reason: 'customer bank transfer confirmed',
+      actor: 'ops-admin',
+    });
+    expect(paid.status).toBe('paid');
+    expect(activateFromPayment).toHaveBeenCalledTimes(1);
+    expect(activateFromPayment).toHaveBeenCalledWith('t1', 30, 'ops-admin');
+    expect(renew).not.toHaveBeenCalled();
+
+    await billing.operatorTransition(order.id, {
+      status: 'paid',
+      reason: 'retry same settlement',
+      actor: 'ops-admin',
+    });
+    expect(activateFromPayment).toHaveBeenCalledTimes(1);
+
+    const operatorAudits = (audit.append as jest.Mock).mock.calls.filter(
+      (c) => (c[0] as { action: string }).action === 'billing.order.operator',
+    );
+    expect(operatorAudits.length).toBeGreaterThanOrEqual(1);
+    expect(operatorAudits[0][0]).toMatchObject({
+      action: 'billing.order.operator',
+      actor: 'ops-admin',
+      tenantId: 't1',
+      payload: {
+        orderId: order.id,
+        channel: 'mock',
+        outcome: 'paid',
+        reason: 'customer bank transfer confirmed',
+      },
+    });
+  });
+
+  it('人工 paid 对 active 租户走 renew 一次', async () => {
+    const { renew, activateFromPayment, tenants } = stubTenants('active');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 14,
+      amountCents: 500,
+      channel: 'mock',
+    });
+    await billing.operatorTransition(order.id, {
+      status: 'paid',
+      reason: 'alipay screenshot verified',
+      actor: 'ops-admin',
+    });
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(activateFromPayment).not.toHaveBeenCalled();
+  });
+
+  it('manual_review / failed / refunded 可迁移且被审计', async () => {
+    const { tenants } = stubTenants('created');
+    const audit = { append: jest.fn(async () => undefined) };
+    const pool = makeBillingPool();
+    const billing = new BillingService(tenants as any, audit as any, pool as any);
+    const order = await billing.createOrder({
+      tenantId: 't1',
+      days: 7,
+      amountCents: 100,
+      channel: 'mock',
+    });
+
+    const reviewed = await billing.operatorTransition(order.id, {
+      status: 'manual_review',
+      reason: 'ambiguous webhook',
+      actor: 'ops-admin',
+    });
+    expect(reviewed.status).toBe('manual_review');
+    expect(reviewed.commercialProgress).toBe('manual_review');
+
+    const failed = await billing.operatorTransition(order.id, {
+      status: 'failed',
+      reason: 'customer cancelled',
+      actor: 'ops-admin',
+    });
+    expect(failed.status).toBe('failed');
+    expect(failed.commercialProgress).toBe('failed');
+
+    pool.store.get(order.id)!.status = 'paid';
+    pool.store.get(order.id)!.paid_at = new Date().toISOString();
+    const refunded = await billing.operatorTransition(order.id, {
+      status: 'refunded',
+      reason: 'chargeback',
+      actor: 'ops-admin',
+    });
+    expect(refunded.status).toBe('refunded');
+    expect(refunded.commercialProgress).toBe('refunded');
+
+    const outcomes = (audit.append as jest.Mock).mock.calls
+      .filter((c) => (c[0] as { action: string }).action === 'billing.order.operator')
+      .map((c) => (c[0] as { payload: { outcome: string } }).payload.outcome);
+    expect(outcomes).toEqual(['manual_review', 'failed', 'refunded']);
+    for (const call of (audit.append as jest.Mock).mock.calls.filter(
+      (c) => (c[0] as { action: string }).action === 'billing.order.operator',
+    )) {
+      const payload = (call[0] as { payload: Record<string, unknown> }).payload;
+      expect(payload.orderId).toBe(order.id);
+      expect(payload.channel).toBe('mock');
+      expect(typeof payload.reason).toBe('string');
+      expect(payload).not.toHaveProperty('apiKey');
+      expect(payload).not.toHaveProperty('privateKey');
+    }
+  });
+
+  it('GET inspect + POST transition 走 BillingOpsController', async () => {
+    const { BillingOpsController } = await import('../src/platform/billing-ops.controller.js');
+    const { ADMIN_USER_KEY } = await import('../src/admin/admin-roles.js');
+    const getOrder = jest.fn(async (id: string) => ({
+      id,
+      tenantId: 't1',
+      status: 'awaiting_payment',
+      channel: 'wechat',
+      commercialProgress: 'awaiting_payment',
+    }));
+    const operatorTransition = jest.fn(
+      async (_id: string, _input: { status: string; reason: string; actor: string }) => ({
+        id: 'ord-1',
+        status: 'manual_review',
+        commercialProgress: 'manual_review',
+      }),
+    );
+    const billing = { getOrder, operatorTransition };
+    const ctrl = new BillingOpsController(billing as any);
+    const viewed = await ctrl.getOrder('ord-1');
+    expect(viewed).toMatchObject({ id: 'ord-1', status: 'awaiting_payment' });
+
+    const req = { [ADMIN_USER_KEY]: { username: 'alice' }, headers: {} } as any;
+    await ctrl.transition('ord-1', { status: 'manual_review', reason: 'need human check' }, req);
+    expect(operatorTransition).toHaveBeenCalledWith('ord-1', {
+      status: 'manual_review',
+      reason: 'need human check',
+      actor: 'alice',
+    });
+  });
+
+  it('operator 角色不得调用订单处置 mutation（RolesGuard admin-only）', async () => {
+    const { RolesGuard } = await import('../src/admin/roles.guard.js');
+    const { ROLES_KEY } = await import('../src/admin/roles.decorator.js');
+    const { ADMIN_ROLE_KEY } = await import('../src/admin/admin-roles.js');
+    const { BillingOpsController } = await import('../src/platform/billing-ops.controller.js');
+    const { HttpException } = await import('@nestjs/common');
+
+    const reflector = {
+      getAllAndOverride: (key: string) => (key === ROLES_KEY ? (['admin'] as const) : undefined),
+    };
+    const guard = new RolesGuard(reflector as any);
+    const req: any = { [ADMIN_ROLE_KEY]: 'operator' };
+    expect(() =>
+      guard.canActivate({
+        getHandler: () => BillingOpsController.prototype.transition,
+        getClass: () => BillingOpsController,
+        switchToHttp: () => ({ getRequest: () => req }),
+      } as any),
+    ).toThrow(HttpException);
   });
 });
