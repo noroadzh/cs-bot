@@ -85,12 +85,15 @@ function svc(
   provisioner?: any,
   quotaMock?: any,
   usageMock?: any,
+  extras?: { secrets?: any; tenantSync?: any },
 ) {
   const svcInstance = new TenantService(
     { append: auditFn } as any,
     quotaMock ?? { ensureDefaultQuota: jest.fn(), getQuota: jest.fn(() => Promise.resolve(null)) },
     usageMock ?? { todaySummary: jest.fn(() => Promise.resolve({ day: '', chatCount: 0, apiCallCount: 0, storageBytes: 0, userCount: 0 })) },
     ConfigService.instance as any,
+    extras?.secrets,
+    extras?.tenantSync,
   );
   if (provisioner) {
     svcInstance.setProvisioner(provisioner as any);
@@ -265,11 +268,14 @@ describe('TenantService', () => {
       );
     });
 
-    it('非 active/grace → 409 TENANT_RENEW_FORBIDDEN', async () => {
-      poolQuery.mockResolvedValueOnce({ rows: [tenantRow({ status: 'paused' })] });
-      await expect(svc().renew('t1', 30)).rejects.toMatchObject({
-        response: { errCode: 'TENANT_RENEW_FORBIDDEN' },
-      });
+    it('paused 续费恢复到 active', async () => {
+      poolQuery
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'paused' })] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'active', expired_at: '2027-01-31T00:00:00.000Z' })] });
+
+      const result = await svc().renew('t1', 30);
+      expect(result.status).toBe('active');
     });
 
     it('续期前签发绑定指纹的新 license', async () => {
@@ -460,6 +466,135 @@ describe('TenantService', () => {
       expect(audit).toHaveBeenCalledWith(expect.objectContaining({
         action: 'shell_access', actor: 'ops', tenantId: 't1', payload: { tenantId: 't1', durationMs: 5000 },
       }));
+    });
+
+    it('rejects non-positive duration', async () => {
+      await expect(svc().recordShellAccess('t1', 0, 'ops')).rejects.toMatchObject({
+        response: { errCode: 'SHELL_ACCESS_DURATION_INVALID' },
+      });
+    });
+  });
+
+  describe('trial and activation', () => {
+    it('startTrial marks created tenant as trialing', async () => {
+      poolQuery
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'created' })] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'trialing' })] });
+      const audit = auditAppend();
+
+      const result = await svc(audit).startTrial('t1', 7, 'self-serve');
+
+      expect(result.status).toBe('trialing');
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'tenant.create',
+        actor: 'self-serve',
+        payload: expect.objectContaining({ trial: true, trialDays: 7 }),
+      }));
+    });
+
+    it('activateFromPayment rejects invalid source status', async () => {
+      poolQuery.mockResolvedValueOnce({ rows: [tenantRow({ status: 'active' })] });
+      await expect(svc().activateFromPayment('t1', 30, 'cashier')).rejects.toMatchObject({
+        response: { errCode: 'TENANT_ACTIVATE_FORBIDDEN' },
+      });
+    });
+
+    it('activateFromPayment on provisioning only updates expiry', async () => {
+      poolQuery
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'provisioning' })] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [tenantRow({ status: 'provisioning' })] });
+
+      const result = await svc().activateFromPayment('t1', 30, 'cashier');
+      expect(result.status).toBe('provisioning');
+    });
+  });
+
+  describe('contact, credentials and restart', () => {
+    it('getContact returns trimmed contact or null', async () => {
+      poolQuery
+        .mockResolvedValueOnce({ rows: [{ contact: 'ops@example.com' }] })
+        .mockResolvedValueOnce({ rows: [{ contact: '   ' }] });
+
+      await expect(svc().getContact('t1')).resolves.toBe('ops@example.com');
+      await expect(svc().getContact('t1')).resolves.toBeNull();
+    });
+
+    it('handoffCredentials returns generated secrets and writes audit once', async () => {
+      const secrets = {
+        load: jest.fn(async () => ({
+          ADMIN_PASSWORD: 'admin-pass',
+          FASTGPT_ROOT_PASSWORD: 'root-pass',
+          OTHER_SECRET: 'ignored',
+        })),
+      };
+      poolQuery
+        .mockResolvedValueOnce({ rows: [tenantRow()] })
+        .mockResolvedValueOnce({ rows: [{ credentials_handed_at: null }] })
+        .mockResolvedValueOnce({ rows: [] });
+      const audit = auditAppend();
+
+      const result = await svc(audit, undefined, undefined, undefined, { secrets }).handoffCredentials('t1', 'ops');
+
+      expect(result).toEqual({
+        ADMIN_PASSWORD: 'admin-pass',
+        FASTGPT_ROOT_PASSWORD: 'root-pass',
+      });
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'tenant.credentials',
+        actor: 'ops',
+        payload: { keys: ['ADMIN_PASSWORD', 'FASTGPT_ROOT_PASSWORD'] },
+      }));
+    });
+
+    it('handoffCredentials rejects when already handed off', async () => {
+      const secrets = { load: jest.fn() };
+      poolQuery
+        .mockResolvedValueOnce({ rows: [tenantRow()] })
+        .mockResolvedValueOnce({ rows: [{ credentials_handed_at: '2026-01-01T00:00:00.000Z' }] });
+
+      await expect(svc(undefined, undefined, undefined, undefined, { secrets }).handoffCredentials('t1')).rejects.toMatchObject({
+        response: { errCode: 'TENANT_CREDENTIALS_ALREADY_HANDED_OFF' },
+      });
+      expect(secrets.load).not.toHaveBeenCalled();
+    });
+
+    it('restart triggers provisioner restart, audit and sync', async () => {
+      const prov = fakeProvisioner();
+      prov.restart = jest.fn(async () => undefined);
+      const tenantSync = { sync: jest.fn(async () => undefined) };
+      poolQuery.mockResolvedValueOnce({ rows: [tenantRow()] });
+      const audit = auditAppend();
+
+      const result = await svc(audit, prov, undefined, undefined, { tenantSync }).restart('t1', 'ops');
+
+      expect(result.id).toBe('t1');
+      expect(prov.restart).toHaveBeenCalled();
+      expect(tenantSync.sync).toHaveBeenCalled();
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: 'tenant.restart', actor: 'ops' }));
+    });
+  });
+
+  describe('fingerprint workflows', () => {
+    it('setFingerprint validates fingerprint format', async () => {
+      await expect(svc().setFingerprint('t1', 'bad')).rejects.toMatchObject({
+        response: { errCode: 'LICENSE_FINGERPRINT_INVALID' },
+      });
+    });
+
+    it('collectFingerprint rejects shared tenancy', async () => {
+      poolQuery.mockResolvedValueOnce({ rows: [tenantRow({ tenancy_mode: 'shared' })] });
+      await expect(svc().collectFingerprint('t1')).rejects.toMatchObject({
+        response: { errCode: 'FINGERPRINT_COLLECT_FORBIDDEN' },
+      });
+    });
+
+    it('reissueLicense rejects inactive tenant', async () => {
+      poolQuery.mockResolvedValueOnce({ rows: [tenantRow({ status: 'paused' })] });
+      await expect(svc().reissueLicense('t1')).rejects.toMatchObject({
+        response: { errCode: 'LICENSE_REISSUE_FORBIDDEN' },
+      });
     });
   });
 });

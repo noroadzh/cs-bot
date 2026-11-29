@@ -116,6 +116,8 @@ services:
       - ../apps/adapter/src/platform/023-tenant-fingerprint-pending.sql:/docker-entrypoint-initdb.d/28-tenant-fingerprint-pending.sql:ro
       - ../apps/adapter/src/import/023-quality-inspection.sql:/docker-entrypoint-initdb.d/29-quality-inspection.sql:ro
       - ../apps/adapter/src/admin/024-admin-identity.sql:/docker-entrypoint-initdb.d/30-admin-identity.sql:ro
+      - ../apps/adapter/src/import/024-archive-ingest-state.sql:/docker-entrypoint-initdb.d/31-archive-ingest-state.sql:ro
+      - ../apps/adapter/src/platform/025-billing-order-status.sql:/docker-entrypoint-initdb.d/32-billing-order-status.sql:ro
       - ./init-control-db.sh:/docker-entrypoint-initdb.d/00-control-db.sh:ro
       - ../apps/adapter/src/platform/007-tenant.sql:/control-migrations/01-tenant.sql:ro
       - ../apps/adapter/src/platform/008-control-plane.sql:/control-migrations/02-control-plane.sql:ro
@@ -131,6 +133,7 @@ services:
       - ../apps/adapter/src/platform/022-finetune-job.sql:/control-migrations/12-finetune-job.sql:ro
       - ../apps/adapter/src/platform/023-tenant-fingerprint-pending.sql:/control-migrations/13-tenant-fingerprint-pending.sql:ro
       - ../apps/adapter/src/platform/024-admin-identity.sql:/control-migrations/14-admin-identity.sql:ro
+      - ../apps/adapter/src/platform/025-billing-order-status.sql:/control-migrations/15-billing-order-status.sql:ro
       - ../apps/adapter/src/platform/008-control-plane.sql:/docker-entrypoint-initdb.d/09-control-plane.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cs} -d ${POSTGRES_DB:-csbot}"]
