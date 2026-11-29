@@ -24,6 +24,13 @@ import { ConfigService } from '../../src/config/config.service.js';
 import { UsageService } from '../../src/usage/usage.service.js';
 import { setConfig } from '../__setup__/inject-config.js';
 import { resetConfig } from '../__setup__/test-helpers.js';
+import {
+  ACCEPTANCE_LICENSE_PATH,
+  writeAcceptanceMockLicense,
+  writeExpiredAcceptanceMockLicense,
+  removeAcceptanceMockLicense,
+} from '../__setup__/acceptance-license.js';
+import { LicenseService } from '../../src/license/license.service.js';
 
 jest.setTimeout(90_000);
 
@@ -137,6 +144,7 @@ suite('验收：mock 全栈问答链路', () => {
     await pool.query('DELETE FROM approved_qa');
     await pool.query('DELETE FROM miss_record');
 
+    writeAcceptanceMockLicense();
     setConfig({
       DATABASE_URL: PG_URL,
       USE_MOCK_LLM: false,
@@ -150,7 +158,7 @@ suite('验收：mock 全栈问答链路', () => {
       MOCK_QA_FILE: '',
       KEYWORDS_FILE: '',
       WECHAT_BOT_USER_ID: '',
-      LICENSE_FILE: '/tmp/csbot-acceptance-no-license.lic',
+      LICENSE_FILE: ACCEPTANCE_LICENSE_PATH,
       MODEL_MODE: 'cloud',
     });
 
@@ -168,6 +176,7 @@ suite('验收：mock 全栈问答链路', () => {
   afterAll(async () => {
     if (app) await app.close();
     await pool?.end().catch(() => undefined);
+    removeAcceptanceMockLicense();
     resetConfig();
   });
 
@@ -327,9 +336,9 @@ suite('验收：mock 全栈问答链路', () => {
   });
 
   it('2.2e 授权受限：license 失效时不进 QA，回复授权提示话术', async () => {
-    const cfg = ConfigService.instance as any;
-    const prev = cfg.USE_MOCK_LICENSE;
-    cfg.USE_MOCK_LICENSE = false;
+    // LicenseService.isMock 在构造时固定；勿改 USE_MOCK_LICENSE。写过期证书后 revalidate。
+    writeExpiredAcceptanceMockLicense();
+    app.get(LicenseService).revalidate();
     try {
       fakeState.msg = baseMsg({ ChatId: 'chat-license', FromUserName: 'user-license', MsgId: 'lic-1' });
       const res = await post();
@@ -338,7 +347,8 @@ suite('验收：mock 全栈问答链路', () => {
       expect(ax().sent.join('\n')).toContain(LICENSE_INVALID_TEXT);
       expect(ax().chatCalls).toBe(0);
     } finally {
-      cfg.USE_MOCK_LICENSE = prev;
+      writeAcceptanceMockLicense();
+      app.get(LicenseService).revalidate();
     }
   });
 

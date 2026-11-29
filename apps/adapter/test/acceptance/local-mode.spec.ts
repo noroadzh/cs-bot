@@ -13,6 +13,11 @@ import { WecomCrypto } from '../../src/wecom/wecom-crypto.js';
 import { applyMigrations } from '../__setup__/migrations.js';
 import { setConfig } from '../__setup__/inject-config.js';
 import { resetConfig } from '../__setup__/test-helpers.js';
+import {
+  ACCEPTANCE_LICENSE_PATH,
+  writeAcceptanceMockLicense,
+  removeAcceptanceMockLicense,
+} from '../__setup__/acceptance-license.js';
 
 jest.setTimeout(90_000);
 const PG_URL = process.env.TEST_PG_URL;
@@ -72,6 +77,7 @@ suite('验收：local 模式保留 RAG 且不出站', () => {
   beforeAll(async () => {
     pool = new Pool({ connectionString: PG_URL, max: 5 });
     await applyMigrations(pool);
+    writeAcceptanceMockLicense();
     setConfig({
       DATABASE_URL: PG_URL,
       USE_MOCK_LLM: false,
@@ -86,7 +92,7 @@ suite('验收：local 模式保留 RAG 且不出站', () => {
       RATE_GROUP_PER_MIN: 100,
       LOG_LEVEL: 'silent',
       MOCK_QA_FILE: '', KEYWORDS_FILE: '', WECHAT_BOT_USER_ID: '',
-      LICENSE_FILE: '/tmp/csbot-acceptance-no-license.lic',
+      LICENSE_FILE: ACCEPTANCE_LICENSE_PATH,
     });
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(WecomCrypto).useValue(fakeCrypto).compile();
@@ -97,6 +103,7 @@ suite('验收：local 模式保留 RAG 且不出站', () => {
   afterAll(async () => {
     if (app) await app.close();
     await pool?.end().catch(() => undefined);
+    removeAcceptanceMockLicense();
     resetConfig();
   });
 
