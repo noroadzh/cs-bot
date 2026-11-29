@@ -1,6 +1,64 @@
 import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { AsrService } from '../src/media/asr.service.js';
+import { classifyFileMedia } from '../src/media/file-media-kind.js';
 import { setConfig, resetConfig } from './__setup__/test-helpers.js';
+
+describe('classifyFileMedia', () => {
+  it('report.mp3 → voice', () => {
+    expect(classifyFileMedia({ fileName: 'report.mp3' })).toBe('voice');
+  });
+
+  it('clip.mp4 → video', () => {
+    expect(classifyFileMedia({ fileName: 'clip.mp4' })).toBe('video');
+  });
+
+  it('doc.pdf → null', () => {
+    expect(classifyFileMedia({ fileName: 'doc.pdf' })).toBeNull();
+  });
+
+  it('无扩展名 + audio/mpeg → voice', () => {
+    expect(classifyFileMedia({ fileName: 'noext', mime: 'audio/mpeg' })).toBe('voice');
+  });
+
+  it('扩展名大小写不敏感', () => {
+    expect(classifyFileMedia({ fileName: 'REPORT.MP3' })).toBe('voice');
+    expect(classifyFileMedia({ fileName: 'CLIP.MP4' })).toBe('video');
+  });
+
+  it('优先文件名扩展名而非 mime', () => {
+    expect(classifyFileMedia({ fileName: 'x.mp3', mime: 'video/mp4' })).toBe('voice');
+    expect(classifyFileMedia({ fileName: 'x.mp4', mime: 'audio/mpeg' })).toBe('video');
+  });
+
+  it.each([
+    'amr',
+    'mp3',
+    'wav',
+    'm4a',
+    'aac',
+    'ogg',
+    'opus',
+    'wma',
+  ])('音频白名单 .%s → voice', (ext) => {
+    expect(classifyFileMedia({ fileName: `f.${ext}` })).toBe('voice');
+  });
+
+  it.each(['mp4', 'mov', 'mkv', 'avi', 'webm'])('视频白名单 .%s → video', (ext) => {
+    expect(classifyFileMedia({ fileName: `f.${ext}` })).toBe('video');
+  });
+
+  it('mime audio/* 兜底 → voice', () => {
+    expect(classifyFileMedia({ mime: 'audio/custom' })).toBe('voice');
+  });
+
+  it('mime video/* 兜底 → video', () => {
+    expect(classifyFileMedia({ mime: 'video/custom' })).toBe('video');
+  });
+
+  it('无输入 → null', () => {
+    expect(classifyFileMedia({})).toBeNull();
+  });
+});
 
 describe('AsrService media matrix', () => {
   beforeEach(() => {

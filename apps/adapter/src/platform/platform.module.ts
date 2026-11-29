@@ -14,6 +14,7 @@ import { AdminAuthModule } from '../admin/admin-auth.module.js';
 import { ConfigService } from '../config/config.service.js';
 import { PlatformController } from './platform.controller.js';
 import { SelfServeController } from './self-serve.controller.js';
+import { SelfServeWebhooksController } from './self-serve-webhooks.controller.js';
 import { GpuCatalogController } from './gpu-catalog.controller.js';
 import { PlatformUsersController } from './platform-users.controller.js';
 import { PlatformRequestAuditController } from './platform-request-audit.controller.js';
@@ -53,6 +54,7 @@ export class PlatformModule {
       controllers: [
         PlatformController,
         SelfServeController,
+        SelfServeWebhooksController,
         GpuCatalogController,
         PlatformUsersController,
         PlatformRequestAuditController,

@@ -68,8 +68,21 @@ function makeController(crypto: any, routing: any, gateCheck?: jest.Mock, opsAle
   };
   const licenseGate = { check: gateCheck ?? jest.fn(async () => ({ allowed: true })) };
   const miss = { record: jest.fn(async () => undefined) };
-  const asr = { transcribe: jest.fn(async () => ({ text: '' })) };
-  const filter = { filter: jest.fn((t: string) => t) };
+  const asr: any = {
+    enabled: jest.fn(() => false),
+    transcribe: jest.fn(async () => ''),
+    assertWithinLimit: jest.fn(),
+    extractKeyframes: jest.fn(async () => []),
+    prepareForAsr: jest.fn(async (buf: Buffer, kind: string) => ({
+      buf,
+      filename: kind === 'video' ? 'audio.wav' : 'audio.amr',
+    })),
+  };
+  asr.transcribeMedia = jest.fn(async (buf: Buffer, kind: 'voice' | 'video') => {
+    asr.assertWithinLimit(buf, kind);
+    return 'asr-transcript';
+  });
+  const filter = { filter: jest.fn((t: string) => t), sweep: jest.fn((t: string) => t) };
   const alert = opsAlert ?? { alert: jest.fn(async () => true) };
   // 构造顺序：… miss, asr, filter?, opsAlert
   const controller = new WecomController(
@@ -85,7 +98,17 @@ function makeController(crypto: any, routing: any, gateCheck?: jest.Mock, opsAle
     alert as any,
   );
   // 暴露给用例断言埋点/下载调用；不改变控制器自身行为
-  Object.assign(controller as any, { __usage: usageService, __recognize: recognizeService, __client: wecomClient, __activeSend: activeSend, __gate: licenseGate, __miss: miss, __alert: alert, __imageQueue: (controller as any).imageQueue });
+  Object.assign(controller as any, {
+    __usage: usageService,
+    __recognize: recognizeService,
+    __client: wecomClient,
+    __activeSend: activeSend,
+    __gate: licenseGate,
+    __miss: miss,
+    __asr: asr,
+    __alert: alert,
+    __imageQueue: (controller as any).imageQueue,
+  });
   return { controller, wecomClient, alert, LICENSE_INVALID_TEXT, LICENSE_CHAT_LIMIT_TEXT };
 }
 
@@ -456,6 +479,186 @@ describe('WecomController.callback', () => {
       const { controller, res } = await call({ MsgType: 'voice', mentioned: true });
       expect(controller.__client.sendText).not.toHaveBeenCalled();
       expect(res.statusCode).toBe(200);
+    });
+
+    const flushAsync = () => new Promise((r) => setTimeout(r, 20));
+
+    it('@ + file q.mp3 + ASR 开 → 异步 ASR/QA，不立即 MEDIA_GUIDANCE', async () => {
+      const crypto = makeCrypto({
+        parseXml: jest.fn(() =>
+          Promise.resolve({
+            MsgType: 'file',
+            mentioned: true,
+            ChatId: 'chat-mp3',
+            FromUserName: 'u-mp3',
+            MediaId: 'media-mp3',
+            FileName: 'q.mp3',
+            MsgId: 'msg-mp3',
+          }),
+        ),
+      });
+      const routing = makeRouting();
+      const { controller } = makeController(crypto, routing);
+      controller.__asr.enabled.mockReturnValue(true);
+      controller.__asr.transcribeMedia.mockResolvedValue('你好请问价格');
+      controller.__client.downloadMedia.mockResolvedValue(Buffer.from('mp3-bytes'));
+      const res = makeRes();
+      await controller.callback(
+        { msg_signature: BASE_ARGS.msgSignature, timestamp: BASE_ARGS.timestamp, nonce: BASE_ARGS.nonce },
+        'cipher',
+        {} as any,
+        res,
+      );
+      expect(res.statusCode).toBe(200);
+      expect(res.send).toHaveBeenCalledWith('');
+      expect(controller.__client.sendText).not.toHaveBeenCalled();
+      expect(controller.__miss.record).not.toHaveBeenCalled();
+      await flushAsync();
+      expect(controller.__client.downloadMedia).toHaveBeenCalledWith('media-mp3');
+      expect(controller.__asr.transcribeMedia).toHaveBeenCalledWith(expect.any(Buffer), 'voice');
+      expect(routing.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ Content: '你好请问价格', Recognition: '你好请问价格' }),
+        'msg-mp3',
+      );
+    });
+
+    it('@ + file a.pdf → guidance + miss media_type=file', async () => {
+      const { controller, routing, res } = await call({
+        MsgType: 'file',
+        mentioned: true,
+        ChatId: 'chat-pdf',
+        FromUserName: 'u-pdf',
+        MediaId: 'media-pdf',
+        FileName: 'a.pdf',
+      });
+      expect(res.statusCode).toBe(200);
+      expect(controller.__asr.transcribeMedia).not.toHaveBeenCalled();
+      expect(controller.__miss.record).toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'file', chatId: 'chat-pdf' }));
+      expect(controller.__client.sendText).toHaveBeenCalledWith('chat-pdf', expect.stringContaining('无法直接查看'));
+      expect(routing.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('白名单 mp3 但 ASR throw → guidance + miss media_type=file（不是 voice）', async () => {
+      const crypto = makeCrypto({
+        parseXml: jest.fn(() =>
+          Promise.resolve({
+            MsgType: 'file',
+            mentioned: true,
+            ChatId: 'chat-asr-fail',
+            FromUserName: 'u-fail',
+            MediaId: 'media-fail',
+            FileName: 'q.mp3',
+          }),
+        ),
+      });
+      const routing = makeRouting();
+      const { controller } = makeController(crypto, routing);
+      controller.__asr.enabled.mockReturnValue(true);
+      controller.__client.downloadMedia.mockResolvedValue(Buffer.from('mp3'));
+      controller.__asr.transcribeMedia.mockRejectedValue(new Error('asr timeout'));
+      const res = makeRes();
+      await controller.callback(
+        { msg_signature: BASE_ARGS.msgSignature, timestamp: BASE_ARGS.timestamp, nonce: BASE_ARGS.nonce },
+        'cipher',
+        {} as any,
+        res,
+      );
+      await flushAsync();
+      expect(routing.dispatch).not.toHaveBeenCalled();
+      expect(controller.__miss.record).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaType: 'file', chatId: 'chat-asr-fail', engine: 'asr' }),
+      );
+      expect(controller.__miss.record).not.toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'voice' }));
+      expect(controller.__client.sendText).toHaveBeenCalledWith('chat-asr-fail', expect.stringContaining('无法直接查看'));
+    });
+
+    it('ASR 关闭 + 任意 file → guidance+miss file，不调用 transcribe', async () => {
+      const { controller, routing } = await call({
+        MsgType: 'file',
+        mentioned: true,
+        ChatId: 'chat-off',
+        FromUserName: 'u-off',
+        MediaId: 'media-off',
+        FileName: 'q.mp3',
+      });
+      expect(controller.__asr.enabled()).toBe(false);
+      expect(controller.__asr.transcribeMedia).not.toHaveBeenCalled();
+      expect(controller.__client.downloadMedia).not.toHaveBeenCalled();
+      expect(controller.__miss.record).toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'file' }));
+      expect(controller.__client.sendText).toHaveBeenCalledWith('chat-off', expect.stringContaining('无法直接查看'));
+      expect(routing.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('超大音频 assertWithinLimit throw → miss file', async () => {
+      const crypto = makeCrypto({
+        parseXml: jest.fn(() =>
+          Promise.resolve({
+            MsgType: 'file',
+            mentioned: true,
+            ChatId: 'chat-big',
+            FromUserName: 'u-big',
+            MediaId: 'media-big',
+            FileName: 'big.mp3',
+          }),
+        ),
+      });
+      const routing = makeRouting();
+      const { controller } = makeController(crypto, routing);
+      controller.__asr.enabled.mockReturnValue(true);
+      controller.__client.downloadMedia.mockResolvedValue(Buffer.alloc(100));
+      controller.__asr.assertWithinLimit.mockImplementation(() => {
+        throw new Error('media too large: 100 > 50');
+      });
+      const res = makeRes();
+      await controller.callback(
+        { msg_signature: BASE_ARGS.msgSignature, timestamp: BASE_ARGS.timestamp, nonce: BASE_ARGS.nonce },
+        'cipher',
+        {} as any,
+        res,
+      );
+      await flushAsync();
+      expect(controller.__client.downloadMedia).toHaveBeenCalledWith('media-big');
+      expect(controller.__asr.assertWithinLimit).toHaveBeenCalled();
+      expect(routing.dispatch).not.toHaveBeenCalled();
+      expect(controller.__miss.record).toHaveBeenCalledWith(
+        expect.objectContaining({ mediaType: 'file', chatId: 'chat-big', engine: 'asr' }),
+      );
+      expect(controller.__client.sendText).toHaveBeenCalledWith('chat-big', expect.stringContaining('无法直接查看'));
+    });
+
+    it('clip.mp4 → video 准备路径（transcribeMedia kind=video，经 WecomClient 下载）', async () => {
+      const crypto = makeCrypto({
+        parseXml: jest.fn(() =>
+          Promise.resolve({
+            MsgType: 'file',
+            mentioned: true,
+            ChatId: 'chat-mp4',
+            FromUserName: 'u-mp4',
+            MediaId: 'media-mp4',
+            FileName: 'clip.mp4',
+            MsgId: 'msg-mp4',
+          }),
+        ),
+      });
+      const routing = makeRouting();
+      const { controller } = makeController(crypto, routing);
+      controller.__asr.enabled.mockReturnValue(true);
+      controller.__asr.transcribeMedia.mockResolvedValue('视频里的问题');
+      controller.__client.downloadMedia.mockResolvedValue(Buffer.from('mp4-bytes'));
+      const res = makeRes();
+      await controller.callback(
+        { msg_signature: BASE_ARGS.msgSignature, timestamp: BASE_ARGS.timestamp, nonce: BASE_ARGS.nonce },
+        'cipher',
+        {} as any,
+        res,
+      );
+      await flushAsync();
+      expect(controller.__client.downloadMedia).toHaveBeenCalledWith('media-mp4');
+      expect(controller.__asr.transcribeMedia).toHaveBeenCalledWith(expect.any(Buffer), 'video');
+      expect(routing.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ Content: '视频里的问题' }),
+        'msg-mp4',
+      );
     });
   });
 

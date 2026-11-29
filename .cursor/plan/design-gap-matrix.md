@@ -35,14 +35,14 @@
 | **M6 敏感词** | 完成 | Aho-Corasick、热更新、整段替换 |
 | **M7 配置** | 完成 | zod fail-fast、`/admin/config-check` |
 | **M8 图片 VL + 素材外发** | 完成 | qwen-vl、asset CRUD、`[[素材:id]]` |
-| **M8 语音/视频 ASR** | 部分完成 | 抽音轨 + 关键帧 VL 兜底；文件仍引导+miss |
+| **M8 语音/视频 ASR** | 部分完成 | 抽音轨 + 关键帧 VL 兜底；白名单 file 音视频已进 ASR（`m8-file-audio-asr`）；非白名单仍 guidance+miss |
 | **M8 图片闲聊 describe** | 部分完成 | `describe` 经 filter 直接出站，不强制 FastGPT QA |
 | **M9 授权** | 完成 | native 验签/指纹/反回放、闸门、reload；mock 不绕过格式/指纹 |
 | **M9 反逆向** | 完成（增强约束级） | Dockerfile 混淆 + distroless + license-native；边界见概设 |
 | **M10 历史导入** | 完成 | 8 步管线、审核、入库、回滚接口存在 |
 | **M11 租户开通（dedicated）** | 完成 | provision/renew/配额/审计/监控编排主路径 |
 | **M11 shared 租户** | 完成（实例级） | miss/asset/import 列 `tenant_id` + Redis `t:{id}:`；单进程多租户 ALS 仍非目标 |
-| **M11 自助注册/支付/按量** | 部分完成 | mock + 预下单/webhook 骨架（HMAC 占位；完整官方 SDK 可再加深） |
+| **M11 自助注册/支付/按量** | 部分完成 | Native/QR 契约级已交付（`openspec/changes/m11-payment-native-deepen`）：微信 APIv3 Native + 支付宝 precreate、官方 webhook、BillingPage 展示；mock 路径保留；live 商户联调非门禁 |
 | **会话存档实时接入** | 部分完成 | ingest + pull/callback + `/archive`；真实企微 SDK 可换 adapter |
 | **在线质检** | 部分完成 | 持久化 + cooldown 告警 + `/quality` |
 | **学习闭环自动化** | 部分完成 | 建议答案 + 审核队列 + `learning_audit` + LearningPage；聚类自动化仍可加深 |

@@ -59,8 +59,16 @@ export const AppConfigSchema = z.preprocess(preprocessEnv, z.object({
   // 支付（自助 SaaS；空 = 关闭）
   PAYMENT_WECHAT_MCH_ID: EnvString.optional().default(''),
   PAYMENT_WECHAT_API_KEY: EnvString.optional().default(''),
+  PAYMENT_WECHAT_APP_ID: EnvString.optional().default(''),
+  PAYMENT_WECHAT_SERIAL_NO: EnvString.optional().default(''),
+  PAYMENT_WECHAT_PRIVATE_KEY: EnvString.optional().default(''),
+  PAYMENT_WECHAT_API_V3_KEY: EnvString.optional().default(''),
+  PAYMENT_WECHAT_PLATFORM_CERT: EnvString.optional().default(''),
+  PAYMENT_WECHAT_NOTIFY_URL: EnvString.optional().default(''),
   PAYMENT_ALIPAY_APP_ID: EnvString.optional().default(''),
   PAYMENT_ALIPAY_PRIVATE_KEY: EnvString.optional().default(''),
+  PAYMENT_ALIPAY_PUBLIC_KEY: EnvString.optional().default(''),
+  PAYMENT_ALIPAY_NOTIFY_URL: EnvString.optional().default(''),
   SELF_SERVE_ENABLED: EnvBool(false),
 
   // 多模型路由目录（JSON 数组字符串，可空）

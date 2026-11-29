@@ -10,6 +10,7 @@ import { WecomClient } from './wecom-client.js';
 import { RoutingService } from '../routing/routing.service.js';
 import { MediaRecognizeService } from '../media/media-recognize.service.js';
 import { AsrService } from '../media/asr.service.js';
+import { classifyFileMedia } from '../media/file-media-kind.js';
 import { UsageService } from '../usage/usage.service.js';
 import { MissService } from '../miss/miss.service.js';
 import { OpsAlertService } from '../common/ops-alert.service.js';
@@ -161,18 +162,20 @@ export class WecomController {
       return;
     }
 
-    // 语音/视频：配置了 ASR 则转写后进 QA；否则（或文件）回引导话术 + miss
+    // 语音/视频/白名单文件：配置了 ASR 则转写后进 QA；否则回引导话术 + miss
     const mediaMsg = msg as any;
     if (mediaMsg.mentioned && ['voice', 'video', 'file'].includes(mediaMsg.MsgType)) {
       const mediaChatId = mediaMsg.ChatId || mediaMsg.FromUserName;
-      if (
-        mediaChatId &&
-        (mediaMsg.MsgType === 'voice' || mediaMsg.MsgType === 'video') &&
-        mediaMsg.MediaId &&
-        this.asr.enabled()
-      ) {
+      const asrKind =
+        mediaMsg.MsgType === 'voice' || mediaMsg.MsgType === 'video'
+          ? (mediaMsg.MsgType as 'voice' | 'video')
+          : classifyFileMedia({
+              fileName: mediaMsg.FileName ?? mediaMsg.MediaFileName,
+              mime: mediaMsg.MimeType ?? mediaMsg.ContentType,
+            });
+      if (mediaChatId && asrKind && mediaMsg.MediaId && this.asr.enabled()) {
         res.status(HttpStatus.OK).send('');
-        this.processVoiceOrVideo(mediaMsg, traceId).catch((err) => {
+        this.processVoiceOrVideo(mediaMsg, traceId, asrKind).catch((err) => {
           this.logger.warn({ traceId, detail: 'media-asr-async-fail', err: (err as Error).message });
         });
         return;
@@ -313,7 +316,7 @@ export class WecomController {
     };
   }
 
-  /** 语音/视频：下载 → ASR（视频失败可关键帧 VL）→ QA；双失败引导 + miss */
+  /** 语音/视频/白名单文件：下载 → ASR（视频失败可关键帧 VL）→ QA；失败引导 + miss */
   private async processVoiceOrVideo(
     msg: {
       MediaId?: string;
@@ -323,12 +326,15 @@ export class WecomController {
       Content?: string;
     },
     traceId: string,
+    kindOverride?: 'voice' | 'video',
   ): Promise<void> {
     const chatId = msg.ChatId || msg.FromUserName;
-    const mediaType = String(msg.MsgType ?? 'voice');
+    const originalType = String(msg.MsgType ?? 'voice');
+    const kind = kindOverride ?? (originalType === 'video' ? 'video' : 'voice');
+    // MsgType=file 进入 ASR 后失败仍记 media_type=file（不得记为 voice/video）
+    const missMediaType = originalType === 'file' ? 'file' : originalType;
     try {
       const buf = await this.wecomClient.downloadMedia(String(msg.MediaId));
-      const kind = mediaType === 'video' ? 'video' : 'voice';
       let text = '';
       try {
         text = await this.asr.transcribeMedia(buf, kind);
@@ -354,10 +360,10 @@ export class WecomController {
           traceId,
           chatId,
           userId: String(msg.FromUserName ?? ''),
-          question: msg.Content ?? `[${mediaType}]`,
+          question: msg.Content ?? `[${originalType}]`,
           score: 0,
           engine: 'asr',
-          mediaType,
+          mediaType: missMediaType,
           ts: new Date().toISOString(),
         });
         await this.wecomClient.sendText(chatId, MEDIA_GUIDANCE_TEXT).catch(() => undefined);

@@ -11,6 +11,7 @@ import { AppLogger } from '../common/logger.js';
 import { randomUUID } from 'crypto';
 import {
   type PaymentChannel,
+  type PaymentHttpPost,
   type PrepayArtifacts,
   resolvePaymentProvider,
 } from './billing/payment-provider.js';
@@ -34,15 +35,18 @@ export type CreateOrderResult = BillingOrder & { prepay?: PrepayArtifacts };
 export class BillingService implements OnModuleDestroy {
   private readonly logger = new AppLogger('BillingService');
   private readonly pool: Pool;
+  private readonly paymentHttpPost?: PaymentHttpPost;
 
   constructor(
     private readonly tenants: TenantService,
     private readonly audit: PlatformAuditService,
     @Optional() pool?: Pool,
+    @Optional() paymentHttpPost?: PaymentHttpPost,
   ) {
     this.pool =
       pool ??
       new Pool({ connectionString: ConfigService.instance.DATABASE_URL, max: 5 });
+    this.paymentHttpPost = paymentHttpPost;
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -65,7 +69,7 @@ export class BillingService implements OnModuleDestroy {
   }): Promise<CreateOrderResult> {
     const channel: PaymentChannel =
       input.channel ?? (this.channelConfigured('wechat') ? 'wechat' : 'mock');
-    const provider = resolvePaymentProvider(channel);
+    const provider = resolvePaymentProvider(channel, { httpPost: this.paymentHttpPost });
     if (channel !== 'mock' && !provider.configured()) {
       throw new Error(`payment channel ${channel} is not configured`);
     }
@@ -81,7 +85,7 @@ export class BillingService implements OnModuleDestroy {
     if (channel === 'mock') {
       return order;
     }
-    const prepay = provider.createPrepay(order);
+    const prepay = await provider.createPrepay(order);
     return { ...order, prepay };
   }
 
@@ -100,6 +104,32 @@ export class BillingService implements OnModuleDestroy {
       throw new BadRequestException({ errCode: 'PAYMENT_USE_WEBHOOK' });
     }
     return this.markPaid(orderId, 'mock-pay');
+  }
+
+  /**
+   * 官方异步通知结算：校验渠道/金额后幂等 markPaid。
+   * outTradeNo 映射订单 id。
+   */
+  async settleOfficialNotify(input: {
+    channel: 'wechat' | 'alipay';
+    outTradeNo: string;
+    amountCents: number;
+    actor: string;
+  }): Promise<BillingOrder> {
+    if (!this.channelConfigured(input.channel)) {
+      throw new BadRequestException({ errCode: 'PAYMENT_NOT_CONFIGURED' });
+    }
+    const order = await this.getOrder(input.outTradeNo);
+    if (!order) {
+      throw new BadRequestException({ errCode: 'ORDER_NOT_FOUND' });
+    }
+    if (order.amountCents !== input.amountCents) {
+      throw new BadRequestException({ errCode: 'PAYMENT_AMOUNT_MISMATCH' });
+    }
+    if (order.channel !== input.channel) {
+      throw new BadRequestException({ errCode: 'PAYMENT_CHANNEL_MISMATCH' });
+    }
+    return this.markPaid(input.outTradeNo, input.actor);
   }
 
   async markPaid(orderId: string, actor = 'payment-webhook'): Promise<BillingOrder> {

@@ -112,6 +112,50 @@ describe('AppConfigSchema', () => {
       expect(result.data.WECHAT_BOT_USER_ID).toBe('');
     }
   });
+
+  const paymentNativeKeys = [
+    'PAYMENT_WECHAT_APP_ID',
+    'PAYMENT_WECHAT_SERIAL_NO',
+    'PAYMENT_WECHAT_PRIVATE_KEY',
+    'PAYMENT_WECHAT_API_V3_KEY',
+    'PAYMENT_WECHAT_PLATFORM_CERT',
+    'PAYMENT_WECHAT_NOTIFY_URL',
+    'PAYMENT_ALIPAY_PUBLIC_KEY',
+    'PAYMENT_ALIPAY_NOTIFY_URL',
+  ] as const;
+
+  it('payment native deepen: 新支付字段未传 → 默认空字符串', () => {
+    const result = AppConfigSchema.safeParse(validEnv);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      for (const key of paymentNativeKeys) {
+        expect(result.data[key]).toBe('');
+      }
+      expect(result.data.PAYMENT_WECHAT_MCH_ID).toBe('');
+      expect(result.data.PAYMENT_WECHAT_API_KEY).toBe('');
+      expect(result.data.PAYMENT_ALIPAY_APP_ID).toBe('');
+      expect(result.data.PAYMENT_ALIPAY_PRIVATE_KEY).toBe('');
+    }
+  });
+
+  it('payment native deepen: 新支付字段传入 → safeParse 保留原值', () => {
+    const paymentOverrides = Object.fromEntries(
+      paymentNativeKeys.map((k, i) => [k, `value-${i}`]),
+    ) as Record<string, string>;
+    const result = AppConfigSchema.safeParse({
+      ...validEnv,
+      PAYMENT_WECHAT_MCH_ID: 'mch-test',
+      PAYMENT_WECHAT_API_KEY: 'legacy-api-key',
+      ...paymentOverrides,
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.PAYMENT_WECHAT_MCH_ID).toBe('mch-test');
+      for (const key of paymentNativeKeys) {
+        expect(result.data[key]).toBe(paymentOverrides[key]);
+      }
+    }
+  });
 });
 
 describe('ConfigService.instance 静态访问器', () => {
@@ -128,6 +172,26 @@ describe('ConfigService.instance 静态访问器', () => {
     const { ConfigService } = require('../src/config/config.service.js');
     expect(ConfigService.instance.WECHAT_CORP_ID).toBe('ww-test-12345678');
     expect(ConfigService.instance.ADMIN_PASSWORD).toBe('pwd');
+  });
+
+  it('payment native deepen: setConfig 可读写新支付字段', () => {
+    setConfig({
+      PAYMENT_WECHAT_APP_ID: 'wx-app',
+      PAYMENT_WECHAT_SERIAL_NO: 'serial-1',
+      PAYMENT_WECHAT_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----',
+      PAYMENT_WECHAT_API_V3_KEY: 'v3-key-32chars-long-enough-here',
+      PAYMENT_WECHAT_PLATFORM_CERT: '-----BEGIN CERTIFICATE-----',
+      PAYMENT_WECHAT_NOTIFY_URL: 'https://pay.example.com/wechat/notify',
+      PAYMENT_ALIPAY_PUBLIC_KEY: 'alipay-pub',
+      PAYMENT_ALIPAY_NOTIFY_URL: 'https://pay.example.com/alipay/notify',
+    });
+    const { ConfigService } = require('../src/config/config.service.js');
+    const inst = ConfigService.instance;
+    expect(inst.PAYMENT_WECHAT_APP_ID).toBe('wx-app');
+    expect(inst.PAYMENT_WECHAT_SERIAL_NO).toBe('serial-1');
+    expect(inst.PAYMENT_WECHAT_NOTIFY_URL).toBe('https://pay.example.com/wechat/notify');
+    expect(inst.PAYMENT_ALIPAY_PUBLIC_KEY).toBe('alipay-pub');
+    expect(inst.PAYMENT_ALIPAY_NOTIFY_URL).toBe('https://pay.example.com/alipay/notify');
   });
 });
 

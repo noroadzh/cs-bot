@@ -16,7 +16,7 @@ async function bootstrap(): Promise<void> {
   const cfg = loadControlPlaneConfig();
   (ConfigService as unknown as { _instance: unknown })._instance = cfg;
 
-  const app = await NestFactory.create(ControlPlaneAppModule);
+  const app = await NestFactory.create(ControlPlaneAppModule, { rawBody: true });
   app.enableShutdownHooks();
   if (mountAdminConsole(app, join(process.cwd(), '../admin-web/dist-platform'))) {
     console.log('[control-plane] admin console at /console');

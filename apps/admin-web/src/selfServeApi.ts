@@ -33,7 +33,11 @@ export type SelfServeOrder = {
   amountCents: number;
   channel: 'mock' | 'wechat' | 'alipay';
   status: 'created' | 'paid' | 'failed';
-  prepay?: { provider: string; payload: Record<string, string> };
+  prepay?: {
+    provider: string;
+    /** Native/QR fields: WeChat `code_url`, Alipay `qr_code`, plus `outTradeNo`. */
+    payload: { code_url?: string; qr_code?: string; outTradeNo?: string } & Record<string, string>;
+  };
 };
 
 export function registerTenant(input: {

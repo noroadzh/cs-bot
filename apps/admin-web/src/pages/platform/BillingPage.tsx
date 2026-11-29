@@ -9,6 +9,50 @@ import {
   type SelfServeOrder,
 } from '../../selfServeApi.js';
 
+function PrepayArtifact({ order }: { order: SelfServeOrder }) {
+  const payload = order.prepay?.payload;
+  const codeUrl = payload?.code_url;
+  const qrCode = payload?.qr_code;
+
+  if (codeUrl) {
+    return (
+      <div>
+        <Typography.Text type="secondary">微信 Native 支付链接</Typography.Text>
+        <div>
+          <Typography.Text copyable data-testid="billing-code-url">
+            {codeUrl}
+          </Typography.Text>
+        </div>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+          请使用微信扫码或打开链接完成支付；页面将自动轮询订单状态。
+        </Typography.Paragraph>
+      </div>
+    );
+  }
+
+  if (qrCode) {
+    return (
+      <div>
+        <Typography.Text type="secondary">支付宝支付码</Typography.Text>
+        <div>
+          <Typography.Text copyable data-testid="billing-qr-code">
+            {qrCode}
+          </Typography.Text>
+        </div>
+        <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+          请使用支付宝扫码完成支付；页面将自动轮询订单状态。
+        </Typography.Paragraph>
+      </div>
+    );
+  }
+
+  if (order.prepay) {
+    return <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(order.prepay.payload, null, 2)}</pre>;
+  }
+
+  return 'mock 通道可点击「模拟支付」；真实通道请完成支付后自动轮询状态。';
+}
+
 export function BillingPage() {
   const location = useLocation();
   const initialTenant = (location.state as { tenantId?: string } | null)?.tenantId ?? '';
@@ -96,13 +140,7 @@ export function BillingPage() {
           style={{ marginTop: 16 }}
           type={order.status === 'paid' ? 'success' : 'info'}
           message={`订单 ${order.id} · ${order.channel} · ${order.status}`}
-          description={
-            order.prepay ? (
-              <pre style={{ whiteSpace: 'pre-wrap' }}>{JSON.stringify(order.prepay.payload, null, 2)}</pre>
-            ) : (
-              'mock 通道可点击「模拟支付」；真实通道请完成支付后自动轮询状态。'
-            )
-          }
+          description={<PrepayArtifact order={order} />}
         />
       ) : null}
       <Typography.Paragraph style={{ marginTop: 16, marginBottom: 0 }}>
