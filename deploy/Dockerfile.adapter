@@ -43,8 +43,9 @@ COPY ${LICENSE_PUBKEY_FILE} ./src/pubkey.bin
 RUN cargo build --release --target x86_64-unknown-linux-gnu
 
 # cdylib（crate-type=cdylib）→ napi 约定的 index.node
+# rust:bookworm 默认无 file(1)；用 test -s 校验产物即可
 RUN cp target/x86_64-unknown-linux-gnu/release/liblicense_native.so /native/index.node \
-    && file /native/index.node \
+    && test -s /native/index.node \
     && ls -l /native/index.node
 
 # ----- Stage 1: builder -----
