@@ -2,7 +2,7 @@
 import { Controller, Get, HttpException, HttpStatus, Inject } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import type { Redis } from 'ioredis';
-import type { Client as PgClient } from 'pg';
+import type { Pool as PgPool } from 'pg';
 import { LicenseService } from '../license/license.service.js';
 import { readResourceMetrics } from '../common/resource-metrics.js';
 import { UsageService } from '../usage/usage.service.js';
@@ -14,7 +14,7 @@ export class HealthController {
   constructor(
     private readonly license: LicenseService,
     @Inject('HEALTH_REDIS') private readonly healthRedis: Redis,
-    @Inject('HEALTH_PG') private readonly healthPg: PgClient,
+    @Inject('HEALTH_PG') private readonly healthPg: PgPool,
     private readonly usage: UsageService,
   ) {}
 

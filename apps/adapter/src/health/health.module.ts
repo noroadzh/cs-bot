@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
-import { Client } from 'pg';
+import { Pool } from 'pg';
 import { HealthController } from './health.controller.js';
 import { MetricsController } from './metrics.controller.js';
 import { MetricsService } from './metrics.service.js';
@@ -20,7 +20,9 @@ const HealthPg = {
   provide: 'HEALTH_PG',
   useFactory: () => {
     const cfg = ConfigService.instance;
-    return new Client({ connectionString: cfg.DATABASE_URL, connectionTimeoutMillis: 20_000 });
+    // 用单连接 Pool：按需建连、断线自动重连。原来的 Client 从未 connect()，
+    // query 会一直排队不返回，/healthz 永久挂起、容器健康检查始终不过。
+    return new Pool({ connectionString: cfg.DATABASE_URL, max: 1, connectionTimeoutMillis: 20_000 });
   },
 };
 
