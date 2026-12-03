@@ -3,7 +3,8 @@ target/
 index.node
 prebuilds/
 .cargo/
-Cargo.lock
+# Cargo.lock 必须入库：Dockerfile.adapter 的 native 阶段直接 COPY 它，
+# 干净检出（CI / 客户构建机）缺了它镜像就构建失败
 package-lock.json
 
 # Node
