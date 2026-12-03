@@ -11,6 +11,7 @@ import type { Writable } from 'stream';
 import { ConfigService } from '../config/config.service.js';
 import { maskPII } from '@cs-bot/shared';
 import { currentTenantId } from '../common/tenant-scope.js';
+import { AppLogger } from '../common/logger.js';
 
 export interface MissRange {
   from?: string;
@@ -159,9 +160,6 @@ export class MissExportService {
   }
 
   private warn(obj: Record<string, unknown>): void {
-    // Lazy import to avoid circular logger init
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { AppLogger } = require('../common/logger.js') as { AppLogger: new (tag: string) => { warn: (o: Record<string, unknown>) => void } };
     new AppLogger('MissExportService').warn(obj);
   }
 }

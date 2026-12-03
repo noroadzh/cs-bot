@@ -10,6 +10,7 @@
  *   3. verify()       → mock 或 native
  *   4. 终态判定       → production && !valid → exit(1)；否则 warn 继续
  */
+import { readFileSync } from 'node:fs';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '../config/config.service.js';
 import { NativeLicenseVerifier } from './native-license.verifier.js';
@@ -165,8 +166,7 @@ export class LicenseService {
 
   private readLicenseFile(): string | null {
     try {
-      const fs = require('node:fs') as typeof import('node:fs');
-      const raw = fs.readFileSync(ConfigService.instance.LICENSE_FILE, 'utf8');
+      const raw = readFileSync(ConfigService.instance.LICENSE_FILE, 'utf8');
       return raw.trim();
     } catch {
       return null;
