@@ -24,6 +24,12 @@ docker compose version >/dev/null 2>&1 || skip "docker compose plugin unavailabl
 code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' https://registry-1.docker.io/v2/ || echo 000)"
 [[ "$code" != "000" ]] || skip "no registry network"
 
+# 宿主挂载目录：干净检出里没有 data/logs，docker 会以 root 建出来，
+# 非 root 的 adapter（默认 65532）写不了日志直接启动失败。生产由 deploy/init-perms.sh
+# 校正属主；冒烟不依赖 sudo，改用当前用户跑 adapter 并预建目录。
+export CSBOT_UID="${CSBOT_UID:-$(id -u)}" CSBOT_GID="${CSBOT_GID:-$(id -g)}"
+mkdir -p "$ROOT/data" "$ROOT/logs" "$ROOT/license"
+
 echo "[acceptance-real] 启动 6 容器 ..."
 if ! docker compose -f "$COMPOSE_FILE" up -d --build --wait; then
   echo "[acceptance-real] compose up 失败，最近日志：" >&2
